@@ -1,0 +1,11 @@
+{
+  "name": "BabyApp",
+  "url": "http://127.0.0.1:PORT",
+  "token_file": "/path/to/admin.token",
+  "icon": "/path/to/icon.png",
+  "start": ["/path/to/cliffvm", "run", "ARGS"],
+  "log": "/path/to/seat.log",
+  "ready_url": "http://127.0.0.1:PORT/",
+  "stop_signal": "SIGTERM",
+  "stop_wait_s": 30
+}

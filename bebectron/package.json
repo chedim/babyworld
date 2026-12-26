@@ -1,0 +1,1 @@
+{"name":"bebectron","version":"0.1.0","private":true,"main":"main.js","scripts":{"start":"electron .","test":"node ../tests/bebectron.test.mjs"},"devDependencies":{"electron":"45.8.2"}}
