@@ -1,0 +1,119 @@
+PACK link 1
+IMPORT boot 1
+RESIDENT Vm
+VIRTUAL Page
+RESIDENT LinkWrite
+RESIDENT Peers
+RESIDENT GoalState
+-- THE GRAPH LINK, SLICE 1: WHAT THE PAGE TELLS THE SEAT (#1143, docs/graph-link.md sections 2 and 8, "Slice 1: built"). The page is a second field engine; it cannot be asked, so it tells.
+-- Its own pack (apps/barest.c1f/link_view.c1f, run in the browser) writes through the ordinary door (`POST /mcp`, `entity_write`; whoever reaches the page may write, there are no per-person rights):
+--   Vm:<ns>.caps              what this page can do, ONE write at start: protocol, encodings, frames, the DOM allow-list, the packs it runs (`provides`, each with its `requires`), the classes it can evaluate, limits, device class
+--   Page:<ns>.report          what it loaded and how it is: packs (name: size), load_errors, view, hidden, width class, build, host version; written again whenever one of those changes (never on a timer)
+-- `<ns>` is `p` + 8 hex digits, made by the SEAT for each load of the page (door_fieldvm.c1f, `Request.fv_page`) and given to the page in the snapshot as `Link:page.ns`: a page cannot name itself.
+-- The class `Vm` is the page's ROOT (one stored row per page; kind: the page). `Page` is VIRTUAL (a report is not memory: a restart forgets it) and is HELD by its `Vm` through `Vm.page`, a reference, so it is
+-- not collected. A restart retires every `Vm` (the tabs of the last run do not report again until they are loaded again).
+-- THE SEAT STAMPS THE TIME (the page has no wall clock it is held to): `Vm.seen` is `clock` at the last write of `caps` or `report`; `Vm.connected_at` at the first. `Vm.state` is below: slice 2 replaced the slice-1 guess
+-- (`stale` after `link_stale_s` = 120 s, no heartbeat) with the LEASE of a page that talks (its link frames are its heartbeat).
+
+Page.ns getter: replace(this.eid, 'Page:', '')
+-- THE LINK'S NUMBERS (docs/graph-link.md "Slice 2: built"; each one is the operator's pick of that list, a fact may override it): the seat reads them from `Boot`, so a pack and a test read one place.
+Boot.lk_hold getter: num(this.link_hold_s) if this.link_hold_s != None else 25
+Boot.lk_lease getter: num(this.link_lease_s) if this.link_lease_s != None else 60
+Boot.lk_lease_hidden getter: num(this.link_lease_hidden_s) if this.link_lease_hidden_s != None else 600
+Boot.lk_window getter: num(this.link_window) if this.link_window != None else 8
+Boot.lk_max_subs getter: num(this.link_max_subs) if this.link_max_subs != None else 200
+Boot.lk_max_links getter: num(this.link_max_links) if this.link_max_links != None else 16
+Boot.lk_max_value getter: num(this.link_max_value) if this.link_max_value != None else 65536
+Boot.lk_max_frame getter: num(this.link_max_frame) if this.link_max_frame != None else 262144
+-- the boot epoch: a value the seat's NEXT run cannot repeat (a page that sees it change resubscribes everything)
+Boot.started on-setter link-epoch:
+  ALWAYS:
+    this.lk_since = clock
+Boot.lk_epoch getter: str(this.lk_since) if this.lk_since != None else None
+-- A PAGE THAT TALKS IS CONNECTED (slice 2; this replaces the slice-1 guess of 120 s of silence): every frame of the link (packs/link_route.c1f) is a word from the page, kept by the native driver (cliffvm `src/pagelink.rs`, in RAM: a frame is not history; it writes `Vm.heard`, `talk`, `page_hidden`),
+-- and `last` is the later of that and the stamps of `caps` / `report`. The page is `stale` when it has been silent past its LEASE (`link_lease_s` 60 s for a visible page; `link_lease_hidden_s` 600 s for one that told the
+-- seat it is hidden). `stale` means "nothing has been heard", not "gone".
+Vm.last getter: max([x for x in [this.seen, this.heard] if x != None]) if len([x for x in [this.seen, this.heard] if x != None]) > 0 else None
+Vm.hidden getter: this.page_hidden if this.talk == 'up' else this.was_hidden
+Vm.lease_s getter: ([b.lk_lease_hidden for b in instances('Boot')] or [600])[0] if this.hidden == True else ([b.lk_lease for b in instances('Boot')] or [60])[0]
+Vm.silent getter: clock - this.last if this.last != None else None
+Vm.state getter:
+  WHEN this.link == 'up': 'connected'
+  ELSE WHEN this.link == 'gone': 'gone'
+  -- a page whose link talks (the native driver, cliffvm src/pagelink.rs, writes `talk`: `up` while its frames come, `stale` when it was silent past its lease)
+  ELSE WHEN this.talk == 'up': 'connected'
+  ELSE WHEN this.talk == 'stale': 'stale'
+  ELSE WHEN this.last == None: None
+  ELSE WHEN this.silent >= this.lease_s: 'stale'
+  ELSE: 'connected'
+-- a Vm with a `link` (written by the seat's peer driver, cliffvm:src/peers.rs: `up` or `gone`) is a PEER (a program on this machine over shared memory); any other is a page
+Vm.kind getter: 'peer' if this.link != None else 'page'
+-- THE MIND'S WORK (the reactor's notification): `Vm:<ns>.unprocessed` is the LAST PERSON message as `{eid, text, sent_by}`, until a reactor message is stamped AT OR AFTER it (`Chat:main.last_reply_at`, the latest such stamp, kept by `Chat.post`). The reactor stamps a reply with the time its
+-- turn BEGAN (`Cliff.turn_at`, door_tools.c1f), so an answer from a turn that began after the message is stamped after it and answers it, and a reply from a turn that was already running when the message was written
+-- is stamped before it and does NOT (it used to: the getter compared the message with `Chat:main.last`, and such a reply moved `last` past it, so the signal came out empty and the message was lost). The stamps are stored,
+-- so a mind that restarts does not answer a message twice. NOTHING reads `unprocessed`, so it is an UNCOVERED getter: its change is an engine SIGNAL
+-- the mind reacts to -- no subscription, no poll, no inbox append.
+Vm.unprocessed getter: ${'membrane::Chat:main'}['newest_unanswered']
+
+-- GOAL REPORTS (internal): the goals whose completion report is not yet handled. Uncovered -> a SIGNAL, so the reactor
+-- picks a report up and closes/sends back the goal with NO chat row; the reactor acknowledges it (report_handled_ts).
+-- A GOAL REPORTS MAILBOX: the goals peer is a peer, so its reports are not local Goal rows. It writes
+-- membrane::GoalReports:main.reports as a normal row; this getter hands them to the reactor's report path.
+GoalReports.kind getter: 'goal-reports'
+-- The goals peer's GraphLink-published index and state, in the seat's own root so a c1f block can read it
+-- (a foreign `goals::` read is not in the seat's field). The peer writes it over the link: ids, summary, goals,
+-- tasks, decisions, active, and projects grouping goals/tasks/decisions.
+GoalState.kind getter: 'goal-state'
+Vm.reports getter:
+  local = [{'goal': g.eid, 'text': str(g.report), 'at': g.reported_ts, 'sig': str(g.report_sig)} for g in instances('Goal') if g.report != None and (g.status or 'open') == 'open' and (g.report_handled_ts or 0) < (g.reported_ts or 0)]
+  peer = fold([], [concat(acc, [r for r in (g.reports or [])]) for g in instances('GoalReports')])
+  concat(local, peer)
+-- THE MIND'S HEARTBEAT (the clock): `Vm:<ns>.beat` is the current MINUTE. Uncovered -> its change is a SIGNAL once a minute, so the mind wakes periodically
+-- (to work or to speak out of turn) with nothing pushed at it.
+Vm.beat getter: words(replace(str(clock / 60), '.', ' '))[0]
+-- THE MIND'S LANES (per-goal reactor loops): a GOAL chat (`membrane::Chat:goal-<name>`) posts planner/worker lane messages and keeps their ids in `Chat:<chat>.lanes`
+-- while they wait for an answer (goalgraph). This getter is the reactor's notification for those lanes: the pending lane messages across goal chats, each as
+-- `{chat, id, eid, text, pick}`. Uncovered -> its change is a SIGNAL, so the mind wakes when a lane is posted (or cleared). The main chat uses `Vm.unprocessed`; this is the rest.
+Vm.lanes getter:
+  fold([], [concat(acc, [{'chat': replace(c.eid, 'membrane::Chat:', ''), 'id': str(m), 'eid': c.eid + ':message:' + str(m), 'text': str(${c.eid + ':message:' + str(m)}['text'] or ''), 'pick': str(${c.eid + ':message:' + str(m)}['pick'] or ''), 'role': str(${c.eid + ':message:' + str(m)}['role'] or '')} for m in (c.lanes or [])]) for c in instances('Chat') if c.lanes != None])
+-- WHO IS CONNECTED: `Peers:seat.up` lists the namespaces of the peers whose link is up. A page follows it by its link (`LinkAllow:log`), so a tab can come and go with its peer.
+Peers.kind getter: 'peers'
+Peers.up getter: [replace(v.eid, 'Vm:', '') for v in instances('Vm') if v.kind == 'peer' and v.link == 'up']
+-- WHAT THE MIND IS DOING (the seat's view, for the page's status line): every peer that publishes a status (`Vm.doing`/`Vm.woke`), one line each.
+Peers.mind getter: join([replace(v.eid, 'Vm:', '') + ': ' + str(v.doing or '?') + ((' · ' + str(v.woke)) if v.woke else '') for v in instances('Vm') if v.kind == 'peer' and v.doing != None], ' · ')
+Boot.started on-setter peers-root:
+  WHEN len([p for p in instances('Peers')]) == 0:
+    ('Peers:seat').born = clock
+
+Vm.caps on-setter link-caps:
+  WHEN this.caps != None:
+    this.connected_at = this.connected_at or clock
+    this.seen = clock
+Page.report on-setter link-report:
+  WHEN this.report != None:
+    ('Vm:' + this.ns).page = this
+    ('Vm:' + this.ns).connected_at = ${'Vm:' + this.ns}['connected_at'] or clock
+    ('Vm:' + this.ns).seen = clock
+
+-- a restart: the roots of the last run are retired (their tabs report again only when they are loaded again). The store is read after the seat has started, and a peer is a program of its own that may have said
+-- hello by then, so the sweep never retires the root of a PEER THE SEAT DECLARES (the fact `peers`): its driver makes that root again at every hello, and a root retired under a peer that is connected takes
+-- every reply it publishes with it (an id `<ns>::...` lives with its root `Vm:<ns>`). The roots of pages, and of peers that are no longer declared, are the last run's and go: a root written since the start (`updated` is not before `started`) is this run's, whenever the read of the store answers.
+Boot.declared_vms getter: ['Vm:' + str(${p}['ns'] or ${p}['name']) for p in (this.peers if this.peers is List else [])]
+Boot.old_vms getter: sql('SELECT k FROM c_field WHERE cls = \'Vm\' AND updated < ?', this.started) if this.started != None else None
+Boot.old_vms on-setter link-sweep:
+  WHEN this.old_vms != None:
+    FOR r IN [x for x in this.old_vms if ${x}['k'] not in this.declared_vms]:
+      (${r}['k']).retire = True
+
+-- A WRITE A PEER ASKED FOR (docs/graph-link.md, sections 7 and 18): a peer's `wr` over shared memory becomes `LinkWrite:<peer name>:<wid>` {peer, id, prop, value} (the seat's peer driver, cliffvm:src/peers.rs; the driver reads the verdict and retires it at once: a question is not memory),
+-- and the verdict below decides. THE POLICY IS DATA, A FACT THE OWNER SETS: `peer_writes`, a list of rules `{peer, prefix}`: the peer whose namespace is `peer` may write the nodes whose id starts with `prefix`. No rule, no write: the default is
+-- refusal, and the peer's receipt says which fact decides. The driver applies an accepted write as an ordinary outside write (writer `link:<peer>`); it never writes a node of another namespace, whatever the rules say.
+Boot.pw_rules getter: this.peer_writes if this.peer_writes is List else []
+LinkWrite.rules getter: ([b.pw_rules for b in instances('Boot')] or [[]])[0]
+-- A GRANT is the other way in: the peer's hello token carries the claim `grants` (a list of id prefixes, or the string "*" for every prefix; the engine reads it, cliffvm 0.3.2) and the engine puts it on the question as `grants` (a list; "*" is the list ["*"]).
+-- A grant is the owner's word too (the owner minted the token): `*` includes the privileged classes (Pack, File, Dir, Fetch, SqlQuery, Store, Cron, Person, Environment), there is no list of exceptions.
+LinkWrite.grant_list getter: this.grants if this.grants is List else ([this.grants] if this.grants is Text else [])
+LinkWrite.by_rule getter: len([r for r in this.rules if r['peer'] == this.peer and startswith(str(this.id), str(r['prefix']))]) > 0
+LinkWrite.by_grant getter: len([g for g in this.grant_list if str(g) == '*' or startswith(str(this.id), str(g))]) > 0
+LinkWrite.allowed getter: this.by_rule or this.by_grant
+LinkWrite.verdict getter: 'accept' if this.allowed else 'refused: no rule of the fact peer_writes lets ' + str(this.peer) + ' write ' + str(this.id) + ' and its grants (' + str(this.grant_list) + ') do not reach it'

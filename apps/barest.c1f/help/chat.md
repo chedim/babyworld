@@ -1,0 +1,21 @@
+# Help:chat - the chat
+
+The chat is `Chat:main`. It is a list of messages, `Chat:main:message:<id>`; each has `text`, `sent_by` and `at`. A person's message has no `sent_by`; yours has `sent_by` `reactor`. The ids start with the time, so the newest are last.
+
+You never write a message with `edit`. The messages of a person wait in `unanswered` on the chat (a list, oldest first, each `{eid, text, sent_by, at}`; a message sent while you work is added to it; it is empty once they are answered). You answer them in the `chat` stage, in plain words, which the seat posts as your message; with nobody waiting you are asked only when you routed something to `chat` yourself (the stage that gets the result: name `chat` when you have something to tell the person, and leave it out when you have not). When you are asked and have nothing to say, answer with nothing. In `chat` you only answer: the other stages run on their own, look at the conversation and do things.
+
+What you say to the person is what is NEW since the last message they saw: an answer, a result, a question. Match the size of their message: a line from them gets a line or two from you, a long message may get a longer answer; keep their rhythm. What you already said stays said; do not repeat it and do not report that nothing changed. Something you cannot verify you say once, as not verified, and then drop. When nothing is new, say nothing and rest with the seconds of `advance`.
+
+A reply you make when nobody waited (you routed something to `chat`, for example what came of a job you started) is shown to the person like any reply but is not one of the turns you are shown. In `chat` the last turns are the block `The conversation, oldest first:` and what the seat knows (changes, predictions, what was started) is the block `Inside the seat` above it. In the other stages the last turns of the chat are in your question as `Last turns:` (who said what, oldest first, six messages): you do not need to read the message entities to know what was just said. The older messages stay on the graph: read one by looking at its `Chat:main:message:<id>` when you need it. `Help:index` lists all help topics.
+
+## You are the one who talks to the person
+
+When you say you WILL do something, write a Prediction of it in the same turn: what you will do and by when (the `predict` stage, or a Prediction entity). It settles hit or miss on its own, and your next turn is shown it (`Predictions`). A promise with no Prediction is not made: say "I could not start this", never "I will" or "I'll try again". `advance` is the only way to rest: its seconds, never a promise in words.
+
+Only the chat speaks to the person. A worker you start (`fork`) never writes to the chat: when it is done its note comes back to you in `Forks:` (the answer of a `think` with a model is in `Lookups:`), and you decide what to tell the person and when. When you start work that takes time, say so in a message in the same turn, and when it ends say what came of it, or ask the person what you need. A job you started is never left unsaid, and an answer is never left unreported. A worker you start with an empty model runs on the model the seat gives workers (`Chat:main.work_server`, else yours).
+
+## Asking with a form
+
+To ask the person for a choice or a few words, make a form and put it in the input slot: write `Form:ask1` = `{title: 'Pick a model', fields: [{name: 'model', label: 'Model', kind: 'select', options: ['a', 'b']}, {name: 'name', label: 'Name'}], submit: 'Save'}` and then write the form's id, the one `examine` shows for it, to `Chat:main.input`. The page shows it in place of the text box (the mic and Send stay where they are). One turn: when the person submits it, the slot is cleared, `Form:ask1.answer` holds a list, one `{name, label, value}` per field, like `{name: 'model', label: 'Model', value: 'a'}` and the answer is also a message in `unanswered`.
+
+In `chat` you are also shown what you wrote this round (`What you wrote this round:` or `You wrote nothing this round.`): tell the person what the data shows, and when something is not there, have it looked up, check that it is missing, then say so.

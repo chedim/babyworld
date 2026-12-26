@@ -1,0 +1,393 @@
+PACK door_tools 1
+IMPORT door 1
+IMPORT fs 1
+IMPORT fetch 1
+IMPORT sql 1
+IMPORT store 1
+VIRTUAL Return
+RESIDENT Pack
+-- THE MODEL'S TOOLS AS AN MCP DOOR (#1143, the `tools` route family): `POST /mcp` speaks MCP over plain HTTP, JSON-RPC 2.0, one JSON
+-- answer per request (no SSE stream: a GET is a 405). The model's CLI (`claude --mcp-config`) connects here; the tools are the FIELD
+-- operations only (operator, 2026-11-12: field manipulation and querying, nothing else; a program is an `os::Process:`, a file an `fs::File:`,
+-- a fetch a `Fetch:` handle of the http peer, an entity the model writes; a second SQLite file is asked through a SqlQuery: entity, read the topic with entity_read Help:sql):
+--   entity_query {q, k, offset, count}  which entities exist: `kind:<Class>`, `kind!:<Class>` (all but that class) and `name~:<eid prefix>`,
+--                                     joined with `&`; k rows (default 20, at most 100) from row `offset` (default 0); a row is its id and its class: a value is read with run_cliff (`<entity>[name]`)
+--   entity_read  {spec}               the index of an entity, `meta(spec)`: its class, parents, property names, getter names and setter names, no value (a value is read with run_cliff, `<entity>[name]`)
+--   entity_write {spec, prop, value}  set one property; what reacts to the write runs (a setter, a peer's graph: `os::Processes:running.members = ['x']` starts the Process `x`)
+--   run_cliff    {block}              run a small block of c1f in one call: a value, or writes
+-- `spec` is an entity id as the field spells it (`Process:build`, `membrane::Chat:main`). A write is a write like any pack's: the class
+-- must be one this pack owns or imports (door, fs, fetch, sql, store), or one no pack owns yet, UNLESS this pack is privileged: boot.c1f
+-- grants it at start (docs/c1f-layers.md, "Privilege"), so a write here may also reach, and create, a class a model's pack owns. A refusal is in the reply. An effect's
+-- result is read from the entity.
+-- Methods: initialize, notifications/* (a request without an id: 202, no body), ping, tools/list, tools/call.
+
+Request.o_tools getter: this.route == '/mcp'
+Request.m_tools getter: ['POST']
+
+-- ---- Pack entities: the model's own packs (docs/cliffvm.md, "Pack entities") ----------------------------------------------------------
+-- `entity_write {spec: 'Pack:<name>', prop: 'text', value: <c1f>}` makes the entity (this pack owns the class) and the HOST loads the text
+-- (`Fields::set_pack`), then mirrors `loaded`, `error` and `good_text` back. `state` says in one word what became of the last text.
+Pack.state getter: 'removed' if str(this.text or '') == '' else ('error' if this.error != None else ('loaded' if this.loaded == True else 'waiting'))
+-- `defs` writes a pack from a LIST of definition lines instead of one quoted blob: `('Pack:<name>').defs = ["Self.name getter: 'Memo'", "Self.age getter: 7"]`.
+-- The lines are joined with real newlines into `text`, which loads the pack: no embedded newlines in a value and nothing to escape as one big string.
+Pack.defs on-setter pack-defs:
+  ALWAYS:
+    this.text = join(this.defs, '\n')
+
+-- ---- the JSON-RPC request ---------------------------------------------------------------------------------------------------------------
+Request.mc_rpc getter:
+  mr = json(this.body or '')
+  None if mr is Error else mr
+Request.mc_ok getter: ${this.mc_rpc}['jsonrpc'] == '2.0' and ${this.mc_rpc}['method'] != None
+Request.mc_id getter: ${this.mc_rpc}['id']
+Request.mc_method getter: str(${this.mc_rpc}['method'] or '')
+Request.mc_params getter: ${this.mc_rpc}['params'] or {}
+Request.mc_name getter: ${this.mc_params}['name']
+Request.mc_args0 getter: ${this.mc_params}['arguments'] or {}
+Request.mc_match getter: this.mc_name == 'entity_query' and (startswith(lower(strip(str(${this.mc_args0}['q'] or ''))), 'match') or startswith(lower(strip(str(${this.mc_args0}['q'] or ''))), 'optional match'))
+Request.mc_args getter: {'code': strip(str(${this.mc_args0}['q']))} if this.mc_match else this.mc_args0
+Request.mc_tool getter: 'run_cliff' if this.mc_match else this.mc_name
+-- THE WRITING TOOLS NEED A VERIFIED TOKEN (no users in this release: every verified token is the admin, door.c1f): a call of `entity_write` (a pack is written by it too:
+-- `Pack:<name>.text`) or `run_cliff` with no verified token runs nothing (the door's 401 is the reply; a setter would run whatever the reply is, so the writers read this too).
+Request.mc_anon getter: this.mc_method == 'tools/call' and this.mc_tool in ['entity_write', 'run_cliff', 'entity_create', 'entity_update', 'entity_delete'] and not this.entrant
+-- WHAT A MODEL'S TURN IS OFFERED (the launch fact `chat_tools`, a JSON list of tool names; no fact = `run_cliff` alone: every read and write is a block of it): the turn's calls carry the header `X-Turn` (`mc_turn` below: the claude CLI's and the openai rung's), a person's and the page's do not. A turn's `tools/list` shows only the offered tools,
+-- and a call of another is refused, naming the tools the seat has. The door for the page and for a person is whole either way.
+Request.mc_offer getter: ([b.chat_tools for b in instances('Boot') if b.chat_tools != None] or [['run_cliff']])[0]
+Request.mc_unoffered getter: this.mc_turn != None and this.mc_offer != None and this.mc_name not in this.mc_offer
+Request.mc_barred getter: this.mc_unoffered or this.pm_refusal != None
+Request.mc_known getter: this.mc_tool in ['entity_query', 'entity_read', 'entity_write', 'run_cliff', 'entity_create', 'entity_update', 'entity_delete']
+
+-- ---- the tools' list -----------------------------------------------------------------------------------------------------------------------
+Request.mc_tools getter: [{'name': 'entity_query', 'description': 'enumerate entities. q: kind:<Class>, kind!:<Class> (all but that class) and name~:<eid prefix>, joined with &, and last text~:<words> (the stored entities whose text holds those words, each row with a snippet of the hit); or a pattern over the loaded entities, Cypher-shaped: match (a:Class)-[:prop]->(b:Class) where b.state == \'open\' return a.name, b.name as next order by a.name limit 10 (Help:c1f, `match`) (empty = all). k = the row cap (default 20, at most 100), offset = rows to skip (paging), count=true gives only the number.', 'inputSchema': {'type': 'object', 'properties': {'q': {'type': 'string', 'description': 'the query line, e.g. kind:File & name~:File:b'}, 'k': {'type': 'integer', 'description': 'the row cap (default 20, at most 100)'}, 'offset': {'type': 'integer', 'description': 'rows to skip, for paging'}, 'count': {'type': 'boolean', 'description': 'only the count'}}}}, {'name': 'entity_read', 'description': 'read an entity. With no props: its index (class, parents and the names of its properties, getters and setters), no value. With props: those properties\' values, one line each (a long value is cut, and the line says how long it is).', 'inputSchema': {'type': 'object', 'properties': {'spec': {'type': 'string', 'description': 'the entity id'}, 'props': {'type': 'array', 'items': {'type': 'string'}, 'description': 'the names of the properties whose values to read (e.g. [\'text\', \'response\'])'}, 'max': {'type': 'integer', 'description': 'characters shown per value (default 4000, at most 200000)'}, 'wait': {'type': 'number', 'description': 'seconds to hold the reply while a value is pending (a read that has not answered yet); none = answer at once'}}, 'required': ['spec']}}, {'name': 'entity_write', 'description': 'act by writing: set one property. What reacts to the write runs (pack setters, and the graph of a peer: attaching a Process to os::Processes:running starts it). The reply carries the receipt of an effect the write started (stdout, stderr, rc), the reactions (what the engine wrote because of this write, each with its reason). wait (seconds) holds the reply until the receipt arrives; with no wait a receipt that is not there yet is named, to read as <prop>_result.', 'inputSchema': {'type': 'object', 'properties': {'spec': {'type': 'string', 'description': 'the entity id'}, 'prop': {'type': 'string', 'description': 'the property'}, 'value': {'description': 'the value (any JSON)'}, 'wait': {'type': 'number', 'description': 'seconds to hold the reply for the receipt of an effect (optional)'}}, 'required': ['spec', 'prop']}}, {'name': 'run_cliff', 'description': 'run a clifflet: a small block of the field language (help entity Help:c1f) in ONE call. Its lines may define locals; the last line is the value, which comes back as text (JSON for a list or dict), so one call can read several entities, filter and join them. A block whose last line is a write (<entity>.<prop> = value) runs its writes instead and answers with their reactions; an effect started that way has its receipt in a later round: read <entity>.<verb>_result. A block that does not load answers with the loader error, one that runs past its step budget answers with that reason.', 'inputSchema': {'type': 'object', 'properties': {'code': {'type': 'string', 'description': 'the block: lines, the last one the value (or a write)'}}, 'required': ['code']}}, {'name': 'entity_create', 'description': 'make a new entity with its properties in one call. Refused when it exists (entity_update changes one). The reply says what was written.', 'inputSchema': {'type': 'object', 'properties': {'spec': {'type': 'string', 'description': 'the entity id: <Class>:<key>'}, 'props': {'type': 'object', 'description': 'the properties: {name: value}, at least one'}}, 'required': ['spec', 'props']}}, {'name': 'entity_update', 'description': 'set several properties of an existing entity in one call; the others stay. Refused when it does not exist (entity_create makes it).', 'inputSchema': {'type': 'object', 'properties': {'spec': {'type': 'string', 'description': 'the entity id: <Class>:<key>'}, 'props': {'type': 'object', 'description': 'the properties to set: {name: value}, at least one'}}, 'required': ['spec', 'props']}}, {'name': 'entity_delete', 'description': 'remove an entity. Refused when it does not exist.', 'inputSchema': {'type': 'object', 'properties': {'spec': {'type': 'string', 'description': 'the entity id: <Class>:<key>'}}, 'required': ['spec']}}]
+
+-- ---- entity_write: a write by name (a computed property name) -------------------------------------------------------------------------------
+Request.mc_w_spec getter: strip(str(${this.mc_args}['spec'] or ''))
+Request.mc_w_prop getter: strip(str(${this.mc_args}['prop'] or ''))
+-- A bare id names the `membrane::` one when only that exists: the chat's own entities (Chat:main, Banner:admin:main, ...) are spelled with that
+-- namespace in their packs, and a bare spelling of one of them reaches it instead of creating a second entity. The engine does the mapping
+-- (cliffvm 0.4.1: a read of a bare id nobody holds goes to the `membrane::` twin) and `eid` answers the id it read: an id that already has a row,
+-- or has no `membrane::` twin, is used as written.
+-- an id that names a namespace is used as written (docs/entity-api.md): reading its `eid` would wait for an owner that does not say a thing is not there yet, and the write would never be sent
+Request.mc_w_id getter:
+  WHEN '::' in this.mc_w_spec: this.mc_w_spec
+  ELSE WHEN ${this.mc_w_spec}['eid'] != None: str(${this.mc_w_spec}['eid'])
+  ELSE: this.mc_w_spec
+-- DEATH BY NULL (operator, 2026-11-14): `entity_write {spec: 'Stop:3', value: null}` with NO prop destroys the entity, the mirror of a birth (`Stop:3 = None`); a Pack unloads. The key
+-- `value` must be there and null: a call that merely forgets the prop is still refused.
+Request.mc_w_kill getter: this.mc_w_prop == '' and 'value' in this.mc_args and ${this.mc_args}['value'] == None
+Request.mc_w_bad getter: 'entity_write needs spec (the entity\'s id) and prop (or value: null with no prop, to remove the entity)' if this.mc_w_spec == '' or (this.mc_w_prop == '' and not this.mc_w_kill) else ('refused: entity_write needs an id of the form <Class>:<key> (got `' + this.mc_w_spec + '`): an id with no colon names no entity, nothing was written' if not (':' in this.mc_w_spec) else ('refused: `parents` is not written by the model: classes are set at birth with a constructor (`x is Class` tests one)' if this.mc_w_prop == 'parents' else None))
+Request.mc_write getter: {'spec': this.mc_w_id, 'prop': this.mc_w_prop, 'value': ${this.mc_args}['value']} if this.mc_tool == 'entity_write' and this.mc_w_bad == None and not this.mc_anon and not this.mc_barred else None
+Request.mc_write on-setter mcp-write:
+  WHEN this.mc_write != None and this.mc_w_kill:
+    (${this.mc_write}['spec']) = None
+    this.mc_done = True
+  ELSE WHEN this.mc_write != None:
+    (${this.mc_write}['spec']).[${this.mc_write}['prop']] = ${this.mc_write}['value']
+    this.mc_done = True
+
+-- THE TURN'S LINK (operator 2026-11-14): the turn's MCP config carries `X-Turn: <the message's id>` (chat_turn.c1f). Every entity says what birthed it (`born_by`, the VM's own): for a thing a call
+-- created, that is the call's Request, and the Request names the message it belongs to here (`mc_message`: the header's value when it names an existing chat message, nothing otherwise).
+Request.mc_turn getter: ${this.headers}['x-turn']
+Request.mc_message getter:
+  WHEN this.mc_turn != None and startswith(str(this.mc_turn), 'membrane::Chat:') and ${this.mc_turn}['eid'] != None: this.mc_turn
+  ELSE: None
+-- Whatever a call creates is charged to the message when there is one (the VM rule `births_to`, docs/cliffvm.md): the new entity's `born_by` is then the message, which outlives the call's Request;
+-- with no message it is the Request. `run_cliff` runs its block in the Request's own setter (`cliff-run`), so the block's births are charged the same way.
+Request.births_to getter: this.mc_message or this.eid
+
+-- ---- what a write returns (docs/cliffvm.md, "The return entity") -------------------------------------------------------------------------------
+-- The reply is made when the write's owner has taken it (`outbox`, below): the REACTIONS (what the engine wrote in the round of this write: `reactions`, told back by the host as a derived write on this Request) and a transient Return
+-- entity that carries the reply and is collected once it is delivered. Nothing is called: what a write makes a peer do is read from the peer's entity (docs/entity-api.md).
+Request.mc_w_cls getter: (words(replace(replace(this.mc_w_id, 'membrane::', ''), ':', ' ')) or [''])[0]
+Request.mc_w_ready getter:
+  WHEN this.mc_done != True or this.reactions == None: False
+  -- a write to an entity another graph owns is not done until its owner has answered (the engine's `outbox`: the writes of this Request still on their way); every entity alike (operator 2026-12-23)
+  ELSE WHEN (this.outbox or 0) > 0: False
+  ELSE WHEN this.mc_w_cls == 'Memory' and ${this.mc_w_id}['in_flight'] == True: False
+  ELSE: True
+Request.mc_w_n getter: replace(this.eid, 'Request:', '')
+Request.mc_w_ready on-setter mcp-return:
+  WHEN this.mc_w_ready == True:
+    Return:call[this.mc_w_n] = Return(tool: 'entity_write', target: this.mc_w_id, written: this.mc_w_prop, reactions: this.reactions)
+    this.mc_w_returned = Return:call[this.mc_w_n]
+Return.kind getter: 'return'
+-- THE RETURN ENTITY IS TRANSIENT (operator, 2026-11-13): it carries the reply and is never retired by a write: the Request HOLDS it (`mc_w_returned` is a reference to it, a
+-- `$ref` value), and a Request is held by its open connection until the reply is delivered, so both are collected together (docs/cliffvm.md, "Garbage collection").
+Request.mc_w_head getter: ('removed ' + this.mc_w_id) if this.mc_w_kill else ('wrote ' + this.mc_w_id + '.' + this.mc_w_prop)
+-- THE SIZE OF THE REACTIONS (design B2 of docs/reply-size.md, operator 2026-11-14): the model-facing reply lists IN FULL the reactions on the WRITTEN entity (the write's target)
+-- and its direct children (`<eid>:...`; for run_cliff the ones set by the block's own setter `run`), and every reaction that carries a reason (a null with `why`, an Error: its
+-- `failed` map), whatever the entity; every other reaction is one count per `<Class>.<prop>` (`cls` is the host's exact class field, no values). `reactions` itself is unchanged.
+-- A PACK THE MODEL WROTE SAYS WHETHER IT LOADED (the delivery-route incident, 2026-11-14): the host adds the reaction `Pack:<name>.loaded` (new: loaded or not, why: the engine's error text,
+-- verbatim) for each pack text written in the round; the reply words it on its first lines, after the head, and it is not repeated in the `reactions:` list.
+Request.rx_pack getter: [r for r in (this.reactions or []) if ${r}['prop'] == 'loaded' and startswith(str(${r}['eid']), 'Pack:')]
+Request.rx_unloaded getter: [('pack ' + replace(str(${r}['eid']), 'Pack:', '') + ' unloaded') for r in (this.reactions or []) if ${r}['prop'] == 'unloaded' and startswith(str(${r}['eid']), 'Pack:')]
+Request.rx_pack_lines getter: concat(this.rx_unloaded, concat([('pack ' + replace(str(${r}['eid']), 'Pack:', '') + ' loaded') for r in this.rx_pack if ${r}['new'] == True], concat([('pack ' + replace(str(${r}['eid']), 'Pack:', '') + ' did not load: ' + str(${r}['why'] or 'it waits for something it imports') + '\n' + ('to fix: a layer overrides only what it imports, so IMPORT the pack the error names (the text above says how); ' if 'IMPORT' in str(${r}['why']) else '') + 'read ' + str(${r}['eid']) + '.loaded and ' + str(${r}['eid']) + '.error to check; the old text of this pack, if it had loaded before, still runs') for r in this.rx_pack if ${r}['new'] != True], [])))
+Request.rx_marked getter: [{'r': r, 'full': (this.mc_tool == 'entity_write' and (${r}['eid'] == this.mc_w_id or startswith(str(${r}['eid']), this.mc_w_id + ':'))) or (this.mc_tool == 'run_cliff' and ${r}['by'] == 'cliff-run') or startswith(str(${r}['by']), 'ent-') or ${r}['why'] != None or ${r}['prop'] == 'failed' or ${r}['prop'] == 'refused'} for r in (this.reactions or []) if not (${r}['prop'] == 'loaded' and startswith(str(${r}['eid']), 'Pack:'))]
+Request.rx_full getter: [m['r'] for m in this.rx_marked if m['full']]
+Request.rx_rest getter: [{'k': str(${m['r']}['cls']) + '.' + str(${m['r']}['prop'])} for m in this.rx_marked if not m['full']]
+Request.rx_groups getter: [str(g['key']) + ' x' + str(len(g['rows'])) for g in group_by(this.rx_rest, 'k')]
+-- A MEMORYNOTE WRITE answers with what the note reminds of (`Memory.associations`, mentions.c1f), not with the reactions of the round (the spans of its words): only a reaction with a reason stays.
+-- The reply waits while the note's own embedding call is out (`in_flight`, mentions.c1f: the call's own 10 s limit bounds it), so the cosine lane is in the answer.
+Request.rx_why getter: [m['r'] for m in this.rx_marked if ${m['r']}['why'] != None or ${m['r']}['prop'] == 'failed']
+Request.rx_lines getter:
+  WHEN this.mc_tool == 'entity_write' and this.mc_w_cls == 'Memory': concat([a for a in [${this.mc_w_id}['associations']] if a != None], ['reactions: ' + str(this.rx_why) for x in [1] if len(this.rx_why) > 0])
+  ELSE WHEN this.mc_tool == 'run_cliff': concat(['reactions: ' + str(this.rx_full) for x in [1] if len(this.rx_full) > 0], ['other changes: ' + join(this.rx_groups, ', ') for x in [1] if len(this.rx_groups) > 0])
+  ELSE: concat(['reactions: ' + str(this.rx_full)], ['other changes: ' + join(this.rx_groups, ', ') for x in [1] if len(this.rx_groups) > 0])
+Request.mc_w_text getter:
+  WHEN this.mc_write == None: None
+  -- a refused write undoes its whole setter run (cliffvm 0.5.18, a setter run is atomic: `mc_done` is undone with it), so the refusal itself is the answer; it is read before `mc_done`
+  ELSE WHEN this.refused != None: 'refused: ' + str(this.refused)
+  ELSE WHEN this.mc_done != True: None
+  ELSE WHEN this.mc_w_returned == None: None
+  ELSE: join(concat(concat([this.mc_w_head], this.rx_pack_lines), this.rx_lines), '\n')
+
+-- ---- run_cliff: a clifflet, one call (docs/cliffvm.md, "run_cliff") ------------------------------------------------------------------------------
+-- ONE operation for a read and for writes, nothing loaded: `Request.cl_val = eval(<the block>)`. The block is statements (writes, locals, loops, model calls, commands) and its last line may be a value; the RESULT of the block is the
+-- result of its last line (a value; a write's value as the property holds it after the whole setter hierarchy ran; null for anything else), and a null that has a reason keeps it (`why`). The writes of the block are the round's reactions,
+-- told back by the host like an `entity_write`'s (`mc_done`). The block runs under the engine's step budget (docs/c1f-stdlib.md; time limits nothing): a runaway block answers with that reason and the seat stays up. The setter is
+-- privileged like `entity_write` (this pack is), so a block may write any class. A block that does not parse or fails is a `refused` receipt on the Request, and the reply is that reason.
+Request.cl_code getter: str(${this.mc_args}['code'] or '')
+Request.cl_bad getter: 'run_cliff needs code (a block of lines; the last one is the value)' if this.mc_tool == 'run_cliff' and strip(this.cl_code) == '' else None
+Request.cl_on getter: this.mc_tool == 'run_cliff' and this.cl_bad == None and not this.mc_anon and not this.mc_barred
+Request.cl_start getter: this.cl_code if this.cl_on else None
+Request.cl_start on-setter cliff-run:
+  WHEN this.cl_start != None:
+    this.mc_done = True
+    this.cl_val = eval(this.cl_start)
+-- the reply: the value (`null: <reason>` for a null that has one), then what the block wrote (the reactions, as `entity_write` tells them); a block that failed answers `Error: <reason>`
+Request.cl_wrote getter: len(this.rx_full) > 0 or len(this.rx_pack) > 0
+Request.cl_head getter: 'ran the writes of the block'
+Request.cl_vtext getter:
+  WHEN this.cl_val == None and why(this.cl_val) != None and not startswith(str(why(this.cl_val)), 'absent: Request:'): ['null: ' + str(why(this.cl_val))]
+  ELSE WHEN this.cl_val == None: ['null']
+  ELSE: [str(this.cl_val)]
+Request.cl_out getter:
+  WHEN not this.cl_on: None
+  -- a block that failed, or whose value is an Error (which is never stored), is a `refused` receipt and the setter run is undone whole: no reactions are told for it, so the refusal is read before them
+  ELSE WHEN this.refused != None: {'text': join(concat(['Error: ' + str(this.refused)], this.rx_pack_lines, this.rx_lines), '\n'), 'err': True}
+  ELSE WHEN this.reactions == None: None
+  ELSE WHEN this.cl_wrote: {'text': join(concat([this.cl_vtext[0]] if this.cl_val != None else [], [this.cl_head], this.rx_pack_lines, this.rx_lines), '\n') + '\nan effect it started has its receipt in a later round: read <entity>.<verb>_result', 'err': False}
+  ELSE: {'text': this.cl_vtext[0], 'err': False}
+
+-- ---- THE CLIFFLET RUNNER FOR PEERS (#1143, operator 2026-11-19; docs/graph-link.md, "The clifflet runner"): `run_cliff`'s block, started by a peer's write instead of a door call -----------------------------------------------------
+-- A granted peer writes `membrane::Cliff:<ns>:<id>` property `code` (a clifflet text, `run_cliff`'s own semantics: `eval`); the seat runs it and writes back on the SAME node `result` (the result of the block; null is the text `null`) or
+-- `error` (text: the block failed). The node stays until the peer retires it. ONE RUN PER NODE: another run is another node. It runs ONLY for a node whose `<ns>` is a peer whose link is up
+-- (`Vm:<ns>`, kind peer): a setter does not see the writer of a write, so the peer's namespace in the key is the gate; the write itself was accepted by the link's policy (packs/link.c1f: a grant or a rule that
+-- reaches `Cliff:`), and a person with the door's token can write the node too (the door's `run_cliff` is theirs already). The id is letters and digits only.
+Cliff.kind getter: 'cliff'
+Cliff.tail getter: after(this.eid, 'Cliff:')
+Cliff.ns getter: before(this.tail, ':')
+Cliff.cid getter: after(this.tail, ':')
+Cliff.id_bad getter: replace(replace(replace(replace(this.cid, ':', ''), '-', ''), '_', ''), '.', '') != this.cid
+Cliff.from_peer getter: ${'Vm:' + this.ns}['kind'] == 'peer' and ${'Vm:' + this.ns}['link'] == 'up'
+-- A REFUSED NODE ANSWERS (a peer must never wait on a silence): a node with `code` that cannot run says why in `error` and is finished.
+Cliff.refusal getter:
+  WHEN this.code == None or this.finished == True: None
+  ELSE WHEN strip(str(this.code)) == '': 'refused: the code is empty'
+  ELSE WHEN this.id_bad: 'refused: the id may hold letters and digits only (' + this.cid + ')'
+  ELSE WHEN not this.from_peer: 'refused: ' + this.ns + ' is not a connected peer (its link is not up)'
+  ELSE: None
+Cliff.refusal on-setter cliff-peer-refuse:
+  WHEN this.refusal != None:
+    this.finished = True
+    this.error = this.refusal
+Cliff.start getter: this.code if (this.code != None and strip(str(this.code)) != '' and this.from_peer and not this.id_bad and this.finished != True) else None
+-- `fin` is the block's last word: a result that is a write arrives when the round is quiet, and so does `fin` (written after `val`), so `said` reads a finished `val`
+Cliff.start on-setter cliff-peer-run:
+  WHEN this.start != None:
+    this.val = eval(this.start)
+    this.fin = eval('this.mark = 1')
+Cliff.said getter:
+  WHEN this.finished == True: None
+  ELSE WHEN this.refused != None: {'error': 'Error: ' + str(this.refused)}
+  ELSE WHEN this.fin == None: None
+  ELSE WHEN this.val == None: {'result': 'null'}
+  ELSE: {'result': this.val}
+Cliff.said on-setter cliff-peer-finish:
+  WHEN this.said != None and this.finished != True:
+    this.finished = True
+    this.result = ${this.said}['result']
+    this.error = ${this.said}['error']
+
+-- THE REPLY IS THE PROGRAM'S VALUE (docs/messenger.md): a program whose VALUE is a non-empty TEXT speaks -- the value IS the mind's words, and the seat keeps it in the same round.
+-- A LANE node carries `reply_msg` (the lane message's eid): the value is written onto that message's `.reply` (+ `replied_at`), so goalgraph collects it by id -- no chat message, no
+-- ambiguity when several lanes share a goal chat. Otherwise the node's `reply_chat` (default `main`) names the chat to answer: the seat builds a ChatMessage there (its SemText body with
+-- mention, the time row, the chat's two-way list, `last` and the doorbell). There is no `Chat.send` setter. `<ms>` is `clock` in ms; `<cid>` is the node's id suffix.
+-- `turn_at` (written by the mind before its program, epoch seconds) is when the turn that wrote the reply BEGAN: the reply is stamped with it (the message's `at`), so a turn that was already running when the person wrote
+-- cannot answer that message (`Vm.unprocessed`, link.c1f); without it the reply is stamped with the clock.
+Cliff.chat getter: strip(str(this.reply_chat)) if (this.reply_chat != None and strip(str(this.reply_chat)) != '') else 'main'
+Cliff.speak getter: this.val if this.val is Text and strip(str(this.val)) != '' and this.quiet != True else None
+Cliff.speak on-setter cliff-peer-speak:
+  WHEN this.speak != None and this.reply_msg != None:
+    (this.reply_msg).reply = this.speak
+    (this.reply_msg).replied_at = clock
+  ELSE WHEN this.speak != None:
+    mid = words(replace(str(clock * 1000), '.', ' '))[0] + '-r' + this.cid
+    cn = this.chat
+    membrane::Chat[cn]:message[mid] = ChatMessage(text: this.speak, at: (this.turn_at if this.turn_at != None else clock), sent_by: 'reactor', via: 'reactor')
+    ('membrane::Chat:' + cn).members = concat(${'membrane::Chat:' + cn}['members'] or [], ['membrane::Chat:' + cn + ':message:' + mid])
+    ('Doorbell:chat').at = clock
+
+-- A LANE THAT CANNOT RUN ANSWERS: a finished lane whose program spoke no text (an eval error, a bare word, an empty value)
+-- writes STUCK onto its lane message, so the goal's planner/worker answers instead of waiting 900 s on a silence.
+Cliff.finished on-setter cliff-lane-stuck:
+  WHEN this.finished == True and this.reply_msg != None and (this.speak == None or this.error != None) and (${this.reply_msg}['reply'] == None or this.error != None):
+    (this.reply_msg).reply = 'STUCK: the lane program did not run: ' + head(str(this.error or this.val or 'no result'), 300)
+    (this.reply_msg).replied_at = clock
+
+-- ---- entity_read: the store's row (stored properties, a failed property shown as `Error: <reason>` through the entity's `failed`) or one property through the field ---------------------------------------------------
+Request.mc_r_spec getter: strip(str(${this.mc_args}['spec'] or ''))
+Request.mc_r_id getter:
+  WHEN '::' in this.mc_r_spec: this.mc_r_spec
+  ELSE WHEN ${this.mc_r_spec}['eid'] != None: str(${this.mc_r_spec}['eid'])
+  ELSE: this.mc_r_spec
+Request.mc_r_bad getter: 'entity_read needs spec (the entity\'s id)' if this.mc_r_spec == '' else None
+Request.mc_r_meta getter: meta(this.mc_r_id) if this.mc_tool == 'entity_read' and this.mc_r_bad == None and this.pm_refusal == None else None
+-- A WHOLE READ PRINTS NO VALUES (operator, 2026-11-24): `entity_read` is `meta(spec)` printed: class, parents, property names, getter names, setter names. A chat message's views hold its tool results several times over, and a model that reads a message for its text must not receive them; a value is read with run_cliff, `<entity>[name]`.
+-- `props` (operator 2026-11-29: "props, not just prop"): the NAMED properties are read, one line each, `<name> = <value>`: a value over `mc_r_max` characters is cut and the line says its full length (a model that reads a message for its text
+-- asks for `text`, never for the tool results the whole read keeps out); a property that has no value says so with its reason (`null: ...`). With no `props` the read is the index, as before.
+Request.mc_r_names getter: [str(n) for n in ${this.mc_args}['props']] if ${this.mc_args}['props'] is List else []
+-- `max` (optional, a number of characters, at most 200,000: placeholders for the operator) raises the cut for a caller that must see a long value whole (a worker's agent reads its results this way)
+Request.mc_r_max getter: min(max(num(${this.mc_args}['max']) or 4000, 1), 200000)
+Request.mc_r_lines getter: [(n + ' = null: ' + str(why(${this.mc_r_id}[n]))) if ${this.mc_r_id}[n] == None else (n + ' = ' + (clip(str(${this.mc_r_id}[n]), this.mc_r_max) + ('\n[cut here: ' + str(this.mc_r_max) + ' of ' + str(len(str(${this.mc_r_id}[n]))) + ' characters are shown; the rest exists]' if len(str(${this.mc_r_id}[n])) > this.mc_r_max else ''))) for n in this.mc_r_names]
+-- `wait` (seconds, optional; operator 2026-11-29: a reader that polls a pending value hammers the door): while a named value is still PENDING (a `sql` read that has not answered), the reply is HELD until it is there or that time has passed, as `entity_write`'s `wait`
+-- holds for a receipt; with none the reply is at once and says `null: pending: ...`.
+Request.mc_r_wait getter: num(${this.mc_args}['wait']) or 0
+Request.mc_r_pending getter: len([n for n in this.mc_r_names if startswith(str(why(${this.mc_r_id}[n])), 'pending')]) > 0
+Request.mc_r_meta on-setter mc-r-start:
+  WHEN this.mc_r_meta != None and this.mc_r_t0 == None:
+    this.mc_r_t0 = clock
+Request.mc_r_hold getter: this.mc_r_wait > 0 and this.mc_r_pending and clock - (this.mc_r_t0 or clock) < this.mc_r_wait
+Request.mc_r_text getter:
+  WHEN this.mc_tool != 'entity_read' or this.mc_r_bad != None: None
+  ELSE WHEN this.mc_r_hold: None
+  ELSE WHEN this.mc_r_meta == None and (why(this.mc_r_meta) is Absent): 'no such entity: ' + this.mc_r_spec
+  ELSE WHEN this.mc_r_meta == None: None
+  ELSE WHEN len(this.mc_r_names) > 0: this.mc_r_id + '\n' + join(this.mc_r_lines, '\n')
+  ELSE: this.mc_r_id + ' ' + str(this.mc_r_meta)
+
+-- ---- entity_query: the store's rows by kind and eid prefix (a kind is the entity's own class or one of its `parents`, `cls:<kind>`) -----------------------------------------------------------------------------------
+Request.mc_q_find getter: strip(after(str(${this.mc_args}['q'] or ''), 'text~:')) if 'text~:' in str(${this.mc_args}['q'] or '') else ''
+Request.mc_q_terms getter: words(replace(before(str(${this.mc_args}['q'] or ''), 'text~:') if 'text~:' in str(${this.mc_args}['q'] or '') else str(${this.mc_args}['q'] or ''), '&', ' '))
+Request.mc_q_kinds getter: [after(t, 'kind:') for t in this.mc_q_terms if startswith(t, 'kind:')]
+Request.mc_q_names getter: [after(t, 'name~:') for t in this.mc_q_terms if startswith(t, 'name~:')]
+Request.mc_q_nots getter: [after(t, 'kind!:') for t in this.mc_q_terms if startswith(t, 'kind!:')]
+Request.mc_q_other getter: [t for t in this.mc_q_terms if not startswith(t, 'kind:') and not startswith(t, 'kind!:') and not startswith(t, 'name~:')]
+Request.mc_q_kind getter: ([x for x in this.mc_q_kinds if x != '*'] or [''])[0]
+Request.mc_q_name getter: (this.mc_q_names or [''])[0]
+Request.mc_q_not getter: (this.mc_q_nots or [''])[0]
+Request.mc_q_off getter: max(num(${this.mc_args}['offset']) or 0, 0)
+Request.mc_q_k getter: min(max(num(${this.mc_args}['k']) or 20, 1), 100)
+Request.mc_q_bad getter: 'entity_query: unsupported term ' + this.mc_q_other[0] + ' (kind:<Class>, kind!:<Class> and name~:<eid prefix>, joined with &, and text~:<words> last)' if len(this.mc_q_other) > 0 else None
+Request.mc_q_on getter: this.mc_tool == 'entity_query' and this.mc_q_bad == None and not this.mc_barred
+Request.mc_q_rows getter: sql('SELECT k, json_extract(body, \'$.cls\') AS cls FROM c_field WHERE (? = \'\' OR json_extract(body, \'$.cls\') = ? OR EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?))) AND (? = \'\' OR (json_extract(body, \'$.cls\') != ? AND NOT EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?)))) AND substr(k, 1, length(?)) = ? ORDER BY k LIMIT ? OFFSET ?', this.mc_q_kind, this.mc_q_kind, this.mc_q_kind, this.mc_q_not, this.mc_q_not, this.mc_q_not, this.mc_q_name, this.mc_q_name, this.mc_q_k, this.mc_q_off) if this.mc_q_on and ${this.mc_args}['count'] != True and this.mc_q_find == '' else None
+Request.mc_q_frows getter: sql('SELECT k, json_extract(body, \'$.cls\') AS cls, substr(json_extract(body, \'$.props.text\'), max(1, instr(lower(json_extract(body, \'$.props.text\')), lower(?)) - 40), 120) AS snip FROM c_field WHERE (? = \'\' OR json_extract(body, \'$.cls\') = ? OR EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?))) AND (? = \'\' OR (json_extract(body, \'$.cls\') != ? AND NOT EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?)))) AND substr(k, 1, length(?)) = ? AND instr(lower(coalesce(json_extract(body, \'$.props.text\'), \'\')), lower(?)) > 0 ORDER BY k LIMIT ? OFFSET ?', this.mc_q_find, this.mc_q_kind, this.mc_q_kind, this.mc_q_kind, this.mc_q_not, this.mc_q_not, this.mc_q_not, this.mc_q_name, this.mc_q_name, this.mc_q_find, this.mc_q_k, this.mc_q_off) if this.mc_q_on and ${this.mc_args}['count'] != True and this.mc_q_find != '' else None
+Request.mc_q_count getter: sql('SELECT count(*) AS n FROM c_field WHERE (? = \'\' OR json_extract(body, \'$.cls\') = ? OR EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?))) AND (? = \'\' OR (json_extract(body, \'$.cls\') != ? AND NOT EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?)))) AND substr(k, 1, length(?)) = ?', this.mc_q_kind, this.mc_q_kind, this.mc_q_kind, this.mc_q_not, this.mc_q_not, this.mc_q_not, this.mc_q_name, this.mc_q_name) if this.mc_q_on and ${this.mc_args}['count'] == True and this.mc_q_find == '' else None
+Request.mc_q_fcount getter: sql('SELECT count(*) AS n FROM c_field WHERE (? = \'\' OR json_extract(body, \'$.cls\') = ? OR EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?))) AND (? = \'\' OR (json_extract(body, \'$.cls\') != ? AND NOT EXISTS (SELECT 1 FROM json_each(body, \'$.props.parents\') WHERE lower(value) = \'cls:\' || lower(?)))) AND substr(k, 1, length(?)) = ? AND instr(lower(coalesce(json_extract(body, \'$.props.text\'), \'\')), lower(?)) > 0', this.mc_q_kind, this.mc_q_kind, this.mc_q_kind, this.mc_q_not, this.mc_q_not, this.mc_q_not, this.mc_q_name, this.mc_q_name, this.mc_q_find) if this.mc_q_on and ${this.mc_args}['count'] == True and this.mc_q_find != '' else None
+Request.mc_q_use getter: this.mc_q_frows if this.mc_q_find != '' else this.mc_q_rows
+Request.mc_q_cnt getter: this.mc_q_fcount if this.mc_q_find != '' else this.mc_q_count
+Request.mc_q_text getter:
+  WHEN not this.mc_q_on: None
+  ELSE WHEN ${this.mc_args}['count'] == True: (str(${this.mc_q_cnt[0]}['n']) + ' entity(ies)') if this.mc_q_cnt != None and len(this.mc_q_cnt) > 0 else None
+  ELSE WHEN this.mc_q_use == None: None
+  ELSE WHEN len(this.mc_q_use) == 0 and '::' in this.mc_q_kind: '0 entity(ies) here; ' + this.mc_q_kind + ' is a LOCAL peer class (not another seat): read a known key with entity_read (retry if pending). A class-list read can be pending; [] is not "no goals".'
+  ELSE WHEN len(this.mc_q_use) == 0: '0 entity(ies)'
+  ELSE: join([${r}['k'] + ' (' + str(${r}['cls']) + ')' + ((' - ' + replace(str(${r}['snip']), '\n', ' ')) if this.mc_q_find != '' else '') for r in this.mc_q_use], '\n') + this.mc_q_more
+-- A FULL PAGE IS SAID TO BE ONE (operator 2026-11-29, "ALL FAILURES SHOULD BE LOUD"): a page of k rows may be all there is or the first of many, and a model that asked for more than the cap of 100 got 100 without a word; the result says which, and where the next page starts
+Request.mc_q_more getter: ('\n[this is a page of ' + str(len(this.mc_q_use)) + ' rows' + (' (k is at most 100: ' + str(${this.mc_args}['k']) + ' was asked)' if (num(${this.mc_args}['k']) or 0) > 100 else '') + '; there may be more: ask again with offset=' + str(this.mc_q_off + this.mc_q_k) + ', or count=true for how many]') if this.mc_q_use != None and len(this.mc_q_use) >= this.mc_q_k else ''
+
+-- ---- entity_create, entity_update, entity_delete (operator 2026-11-29): the writes of `entity_write`, named for what they do; one call, several properties ----------------------------------------------------------
+-- The setter `ent-run` writes them (privileged like `entity_write`: this pack is); what it wrote is the round's reactions (`mc_done`), told back like `entity_write`'s. A refused write is the `refused` receipt of the Request and the reply is that reason.
+Request.en_tools getter: ['entity_create', 'entity_update', 'entity_delete']
+Request.en_on getter: this.mc_tool in this.en_tools and not this.mc_anon and not this.mc_barred
+Request.en_spec getter: strip(str(${this.mc_args}['spec'] or ''))
+-- the same for the named writes: an id with a namespace is used as written, and whether it exists is its owner's to say (the owner answers the write)
+Request.en_foreign getter: '::' in this.en_spec and not startswith(this.en_spec, 'membrane::')
+Request.en_id getter:
+  WHEN '::' in this.en_spec: this.en_spec
+  ELSE WHEN ${this.en_spec}['eid'] != None: str(${this.en_spec}['eid'])
+  ELSE: this.en_spec
+Request.en_exists getter:
+  WHEN this.en_foreign: None
+  ELSE: ${this.en_spec}['eid'] != None
+Request.en_props getter: ${this.mc_args}['props'] if ${this.mc_args}['props'] is Dict else {}
+Request.en_bad getter:
+  WHEN not this.en_on or this.en_done == True: None
+  ELSE WHEN this.en_spec == '' or not (':' in this.en_spec): this.mc_tool + ' needs spec: the entity id, <Class>:<key>'
+  ELSE WHEN this.mc_tool == 'entity_create' and not this.en_foreign and this.en_exists: this.en_spec + ' already exists (entity_update changes it)'
+  ELSE WHEN this.mc_tool != 'entity_create' and not this.en_foreign and not this.en_exists: this.en_spec + ' does not exist' + (' (entity_create makes it)' if this.mc_tool == 'entity_update' else '')
+  ELSE WHEN this.mc_tool != 'entity_delete' and len(keys(this.en_props)) == 0: this.mc_tool + ' needs props: at least one {name: value}'
+  ELSE: None
+Request.en_start getter: this.en_id if this.en_on and this.en_bad == None and this.en_done != True else None
+Request.en_start on-setter ent-run:
+  WHEN this.en_start != None and this.mc_tool == 'entity_delete':
+    this.mc_done = True
+    this.en_done = True
+    (this.en_start) = None
+  ELSE WHEN this.en_start != None:
+    this.mc_done = True
+    this.en_done = True
+    FOR k IN keys(this.en_props):
+      (this.en_start).[k] = this.en_props[k]
+Request.en_head getter: {'entity_create': 'created ', 'entity_update': 'updated ', 'entity_delete': 'deleted '}[this.mc_tool] + this.en_spec if this.en_on else None
+Request.en_out getter:
+  WHEN not this.en_on or this.en_done != True or this.reactions == None: None
+  ELSE WHEN this.refused != None: {'text': join(concat(['Error: ' + str(this.refused)], this.rx_pack_lines, this.rx_lines), '\n'), 'err': True}
+  ELSE: {'text': join(concat([this.en_head], this.rx_pack_lines, this.rx_lines), '\n'), 'err': False}
+
+-- ---- THE GUARD (docs/permissions.md, "Built: slices 1 and 2"): a call made for a person is checked against what that person may do; the owner is not checked --------------------------------------------
+-- The actor is `acting_for` of the chat message the call's `X-Turn` names (`mc_message`), a person's name. A call with no such message (the page, a token, a cron tick) is the owner's: full reach, as ever.
+-- The rule is `Person.reach` and `Person.shut` (people.c1f): the call's verb and entity id must be covered by a reach target and by no shut target. `run_cliff` is arbitrary code, so its id is `::*`: only `*` covers it.
+-- A write into a peer's namespace (an id with `::` that is not the seat's own `membrane::`) is `run`, as that is where an effect starts; a write into the seat's own graph is `write`.
+Request.pm_who getter: str(${this.mc_message}['acting_for'] or '') if this.mc_message != None else ''
+Request.pm_on getter: this.mc_method == 'tools/call' and this.pm_who != '' and this.mc_known
+Request.pm_id getter:
+  WHEN this.mc_tool == 'entity_read': this.mc_r_id
+  ELSE WHEN this.mc_tool == 'entity_query': this.mc_q_name
+  ELSE WHEN this.mc_tool == 'run_cliff': '::*'
+  ELSE WHEN this.mc_tool == 'entity_write': this.mc_w_id
+  ELSE: this.en_id
+Request.pm_foreign getter: '::' in this.pm_id and not startswith(this.pm_id, 'membrane::')
+Request.pm_verb getter:
+  WHEN this.mc_tool in ['entity_read', 'entity_query']: 'read'
+  ELSE WHEN this.mc_tool == 'run_cliff' or this.pm_foreign: 'run'
+  ELSE: 'write'
+Request.pm_person getter: ('Person:' + this.pm_who) if this.pm_on else None
+Request.pm_known getter: ${this.pm_person}['eid'] != None if this.pm_on else False
+Request.pm_covers getter: [t for t in (${this.pm_person}['reach'] or {'read': [], 'write': [], 'run': []})[this.pm_verb] if t == '*' or (t == '' and not ('::' in this.pm_id)) or (t != '' and t != '*' and startswith(this.pm_id, t))]
+Request.pm_shut getter: [t for t in (${this.pm_person}['shut'] or {'read': [], 'write': [], 'run': []})[this.pm_verb] if t == '*' or (t == '' and not ('::' in this.pm_id)) or (t != '' and t != '*' and startswith(this.pm_id, t))]
+Request.pm_refusal getter:
+  WHEN not this.pm_on: None
+  ELSE WHEN not this.pm_known: 'refused: ' + this.pm_who + ' is not a person this seat knows; the owner can add Person:' + this.pm_who + ' with groups'
+  ELSE WHEN len(this.pm_covers) > 0 and len(this.pm_shut) == 0: None
+  ELSE: 'refused: ' + this.pm_who + ' may not ' + this.pm_verb + ' ' + (this.pm_id if this.mc_tool != 'run_cliff' else 'what a block of code reaches') + ' (groups: ' + join(${this.pm_person}['groups'] or ['none'], ', ') + '); the owner or an admin can add them to a group that allows ' + this.pm_verb + ' there'
+
+-- ---- the tool call's result ---------------------------------------------------------------------------------------------------------------------
+Request.mc_bad getter: this.pm_refusal if this.pm_refusal != None else (('refused: ' + str(this.mc_tool) + ' is not offered here; the tools this seat has: ' + join(this.mc_offer, ', ')) if this.mc_unoffered else (this.mc_w_bad if this.mc_tool == 'entity_write' else (this.mc_r_bad if this.mc_tool == 'entity_read' else (this.cl_bad if this.mc_tool == 'run_cliff' else (this.en_bad if this.mc_tool in this.en_tools else this.mc_q_bad)))))
+Request.mc_text getter:
+  WHEN not this.mc_known: 'unknown tool: ' + str(this.mc_tool)
+  ELSE WHEN this.mc_bad != None: this.mc_bad
+  ELSE WHEN this.mc_tool == 'entity_write': this.mc_w_text
+  ELSE WHEN this.mc_tool == 'entity_read': this.mc_r_text
+  ELSE WHEN this.mc_tool == 'run_cliff': ${this.cl_out}['text']
+  ELSE WHEN this.mc_tool in this.en_tools: ${this.en_out}['text']
+  ELSE: this.mc_q_text
+Request.mc_is_err getter: (not this.mc_known) or this.mc_bad != None or startswith(str(this.mc_text or ''), 'refused') or (this.mc_tool == 'run_cliff' and ${this.cl_out}['err'] == True) or (this.mc_tool in this.en_tools and ${this.en_out}['err'] == True)
+Request.mc_call getter: {'content': [{'type': 'text', 'text': this.mc_text}], 'isError': this.mc_is_err} if this.mc_text != None else None
+
+-- ---- the answers ----------------------------------------------------------------------------------------------------------------------------------
+Request.mc_init getter: {'protocolVersion': ${this.mc_params}['protocolVersion'] or '2025-03-26', 'capabilities': {'tools': {'listChanged': False}}, 'serverInfo': {'name': 'membrane', 'version': str(${this.facts}['seat_version'] or '')}}
+Request.mc_result getter:
+  WHEN this.mc_method == 'initialize': this.mc_init
+  ELSE WHEN this.mc_method == 'ping': {}
+  ELSE WHEN this.mc_method == 'tools/list': {'tools': [t for t in this.mc_tools if this.mc_turn == None or this.mc_offer == None or ${t}['name'] in this.mc_offer]}
+  ELSE WHEN this.mc_method == 'tools/call': this.mc_call
+  ELSE: None
+Request.mc_known_method getter: this.mc_method in ['initialize', 'ping', 'tools/list', 'tools/call']
+Request.r_tools getter:
+  WHEN this.mc_rpc == None: {'status': 400, 'body': {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32700, 'message': 'parse error'}}}
+  ELSE WHEN not this.mc_ok: {'status': 400, 'body': {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'invalid request'}}}
+  ELSE WHEN this.mc_id == None: {'status': 202}
+  ELSE WHEN not this.mc_known_method: {'status': 200, 'body': {'jsonrpc': '2.0', 'id': this.mc_id, 'error': {'code': -32601, 'message': 'method not found: ' + this.mc_method}}}
+  ELSE WHEN this.mc_result == None: None
+  ELSE: {'status': 200, 'body': {'jsonrpc': '2.0', 'id': this.mc_id, 'result': this.mc_result}}

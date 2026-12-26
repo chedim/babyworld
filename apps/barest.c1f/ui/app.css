@@ -1,0 +1,356 @@
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f23; --mute: #61666e; --line: #dcdad2; --edge: #9a9a92;
+  --accent: #0b6bcb; --accent-ink: #ffffff; --me: #e6eefa; --seat: #eeece6; --note: #fff3d6; --note-ink: #5a4300;
+  --ok: #2a8a4a; --bad: #b4691a; --link: #095fb5;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141517; --panel: #1c1e21; --ink: #e8e8e4; --mute: #9a9ea6; --line: #2f3236; --edge: #6d7178;
+    --accent: #5aa2ff; --accent-ink: #0a1420; --me: #1f2c3f; --seat: #25272b; --note: #3a2f12; --note-ink: #f1d88f;
+    --ok: #5ac27a; --bad: #e0a050; --link: #5aa2ff;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141517; --panel: #1c1e21; --ink: #e8e8e4; --mute: #9a9ea6; --line: #2f3236; --edge: #6d7178;
+  --accent: #5aa2ff; --accent-ink: #0a1420; --me: #1f2c3f; --seat: #25272b; --note: #3a2f12; --note-ink: #f1d88f;
+  --ok: #5ac27a; --bad: #e0a050; --link: #5aa2ff;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: color-mix(in srgb, var(--mood, var(--bg)) 10%, var(--bg)); color: var(--ink); font: 14px/1.45 var(--sans); display: flex; flex-direction: column; }
+button, input, textarea { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="search"], textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+
+button:disabled { opacity: .5; cursor: default; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+#app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#boot { margin: 16px; color: var(--mute); }
+#boot[role="alert"] { color: var(--note-ink); background: var(--note); padding: 8px 12px; border-radius: 8px; }
+#mount, .shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* the shell (shell_view.c1f): the bar, the nav, the slots, the errors */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.bar h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: .01em; }
+.bar { order: 0; } .shell-error { order: 1; } .shell-body { order: 2; } .bar h1 { order: 0; } .nav { order: 1; } .conn { order: 2; } .theme { order: 3; } .signout { order: 4; }   /* the shell's children are made in the order the views register: the CSS fixes the page's order */
+.nav { display: flex; gap: 6px; }
+.nav button[aria-current="page"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.conn { font-size: 12px; color: var(--mute); margin-left: auto; }
+.conn::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--bad); }
+.conn[data-ok="1"]::before { background: var(--ok); }
+.shell-error { margin: 8px 16px 0; padding: 8px 12px; border-radius: 8px; background: var(--note); color: var(--note-ink); }
+.shell-body { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 12px 16px 76px; }
+.views { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.slot { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.slot > .empty { margin: auto; color: var(--mute); font-size: 18px; }
+
+/* the slide-over detail panel: from the right over the views, a scrim over the rest of the page (a click on it closes) */
+.scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .35); opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s linear .2s; z-index: 10; }
+.scrim[data-open="true"] { opacity: 1; visibility: visible; transition: opacity .2s ease; }
+.panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgb(0 0 0 / .25); transform: translateX(100%); visibility: hidden; transition: transform .22s ease, visibility 0s linear .22s; z-index: 11; outline: none; }
+.panel[data-open="true"] { transform: translateX(0); visibility: visible; transition: transform .22s ease; }
+/* the same panel as the centre's card activity (docs/shell-activities.md): in the page, in place of the views, no scrim */
+.shell[data-card="true"] .shell-body { display: none; }
+.panel[data-page="true"] { position: static; order: 2; flex: 1; min-height: 0; width: auto; margin: 12px 16px 76px; border: 1px solid var(--line); border-radius: 10px; box-shadow: none; transform: none; visibility: visible; transition: none; }
+@media (prefers-reduced-motion: reduce) { .panel, .scrim { transition: none !important; } }
+.panelhead { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.panelhead h2 { margin: 0; flex: 1; font: 600 14px var(--mono); word-break: break-all; }
+.panelsub { margin: 0; padding: 6px 12px; color: var(--mute); font-size: 12px; }
+.panelnote { margin: 0; padding: 6px 12px; background: var(--note); color: var(--note-ink); font-size: 12px; }
+.panelrows { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 4px 12px 12px; }
+.panelrows li.head { margin-top: 12px; font-weight: 650; color: var(--mute); text-transform: uppercase; font-size: 11px; letter-spacing: .06em; }
+.panelrows li.link { padding: 3px 0; font: 12px var(--mono); color: var(--accent); cursor: pointer; word-break: break-all; }
+.panelrows li.link:hover { text-decoration: underline; }
+.panelrows li.prop { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.panelrows .k { font: 600 12px var(--mono); color: var(--mute); }
+.panelrows .v { margin: 2px 0 0; font: 12px/1.4 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.panelrows .more { margin-top: 4px; padding: 0 8px; font-size: 12px; }
+
+/* the composer of the Now page (now_view.c1f): the message box and its button */
+.composer { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
+.composer textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 200px; }
+.composer button { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); align-self: flex-end; padding: 8px 16px; }
+.composer button:disabled { opacity: .5; cursor: default; }
+
+/* the field as a view pack (apps/field.c1f/field_view.c1f): an SVG scene drawn by DomNode entities inside .fieldview */
+.fieldmount, .fieldview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.fcount { margin-right: auto; color: var(--mute); font-size: 12px; }
+.fbody { position: relative; flex: 1; min-height: 0; }
+.fsvg { touch-action: none; cursor: grab; position: absolute; inset: 0; width: 100%; height: 100%; display: block; color: var(--ink); }
+.fsvg line { stroke: var(--edge); stroke-width: .35; }
+.fsvg circle { cursor: pointer; }
+.fsvg text { font: 4px var(--mono); fill: var(--ink); pointer-events: none; }
+.fsvg [hidden] { display: none; }
+.flegend { position: absolute; left: 8px; bottom: 8px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--mute); }
+.flegend li { display: flex; align-items: center; gap: 6px; }
+.flegend .fdot { width: 10px; height: 10px; }
+.fnote { padding: 6px 10px; background: var(--note); color: var(--note-ink); font-size: 12px; }
+
+/* the timeline as a view pack (membrane/apps/barest.c1f/timeline_view.c1f): the rounds of each reactor on a time axis, an SVG drawn by DomNode entities */
+.tlview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tlhead, .tlstages { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.tlcount { margin-right: auto; color: var(--mute); font-size: 12px; }
+.tl-stage { font-size: 12px; }
+.tl-stage.tl-on { background: var(--accent); color: var(--accent-ink); }
+.tlbody { flex: 1; min-height: 0; overflow: auto; }
+.tlnote { padding: 6px 10px; background: var(--note); color: var(--note-ink); font-size: 12px; }
+.tlsvg { width: 100%; display: block; touch-action: pan-y; color: var(--ink); }
+.tlsvg text { font: 11px var(--mono); fill: var(--mute); pointer-events: none; }
+.tlsvg .tl-rule { stroke: var(--line); stroke-width: 1; }
+.tlsvg .tl-link { stroke: var(--edge); stroke-width: 1; stroke-dasharray: 3 3; }
+.tlsvg circle { cursor: pointer; stroke: var(--panel); stroke-width: 1; }
+.tlsvg .tl-work { fill: #2f7fd6; }
+.tlsvg .tl-end { fill: #e08a1e; }
+.tlsvg .tl-ref { fill: #2f7fd6; stroke: #c43b2e; stroke-width: 2; }
+
+@media (max-width: 800px) {
+  .shell-body { flex-direction: column; padding: 8px 16px 76px; }
+  .conn { margin-left: 0; }
+}
+
+
+/* markdown in the bubbles (markdown.c1f): text nodes only; the bubble's pre-wrap is for the pending line, not for blocks */
+.bubble .md { white-space: normal; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md-p { margin: 0 0 .6em; } .md-ln { display: block; }
+.md-h { margin: .8em 0 .3em; line-height: 1.25; } h3.md-h { font-size: 1.15em; } h4.md-h { font-size: 1.05em; } h5.md-h, h6.md-h { font-size: 1em; color: var(--mute); }
+.md-hr { border: 0; border-top: 1px solid var(--line); margin: .8em 0; }
+.md-q { margin: .4em 0; padding: .1em 0 .1em .8em; border-left: 3px solid var(--edge); color: var(--mute); }
+.md-list { margin: .3em 0; padding-left: 1.4em; } .md-list .md-list { margin: .1em 0; } .md-li { margin: .1em 0; } .md-it { display: inline; }
+.md-b { font-weight: 650; } .md-i { font-style: italic; } .md-s { text-decoration: line-through; }
+.md a { color: var(--link); word-break: break-all; text-decoration: underline; text-underline-offset: 2px; }
+code.md-code { font: .92em var(--mono); background: rgb(127 127 127 / .18); padding: .1em .35em; border-radius: 4px; }
+.md-pre { margin: .5em 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); white-space: normal; }
+.md-codebar { display: flex; align-items: center; justify-content: space-between; padding: 3px 8px; border-bottom: 1px solid var(--line); font: 12px var(--mono); color: var(--mute); }
+.md-copy { align-self: auto; padding: 1px 8px; font-size: 12px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+.composer .md-copy { background: var(--panel); color: var(--ink); }
+.md-codebody { display: block; padding: 8px 10px; font: 12.5px/1.45 var(--mono); white-space: pre; overflow-x: auto; }
+.md-tablewrap { overflow-x: auto; margin: .5em 0; }
+.md-table { border-collapse: collapse; font-size: .95em; } .md-table th, .md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; } .md-table th { background: rgb(127 127 127 / .12); }
+.md-more { margin-top: .4em; color: var(--mute); } .md-plain { white-space: pre-wrap; word-break: break-word; display: block; }
+.md-showall { padding: 2px 8px; font-size: 12px; margin-top: 4px; }
+@media (max-width: 520px) { .bubble { max-width: 100%; } .md-codebody { font-size: 12px; } }
+
+/* accessibility: the scrolling regions (a code block, a table) are focusable and their ring is inside the box (an overflow box would clip it); a visually hidden live region; reduced motion */
+.md-codebody:focus-visible, .md-tablewrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.md-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.md-codebar { position: relative; }
+.md-tablewrap { max-width: 100%; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
+.md-table th, .md-table td { white-space: nowrap; word-break: normal; overflow-wrap: normal; }   /* a table scrolls sideways inside its wrapper instead of breaking words letter by letter */
+/* the sign-in screen (login_view.c1f): a centered card; the page has no cookie yet */
+.login { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.login-card { width: min(420px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.login-card h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: .01em; }
+.login-field { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+.login-field input { background: var(--bg); border: 1px solid var(--edge); border-radius: 6px; padding: 10px 12px; font: 400 15px var(--mono); width: 100%; }
+.login-field input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+.login-send { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); padding: 10px 14px; font-weight: 600; }
+.login-send:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.login-err { margin: 0; min-height: 1.45em; color: var(--note-ink); }
+.login-err:not(:empty) { background: var(--note); padding: 8px 12px; border-radius: 8px; }
+.login-help { margin: 0; color: var(--mute); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { .login-card, .login-card * { transition: none !important; animation: none !important; } }
+
+
+
+
+/* the art popup (art_popup.c1f): a scrim over the page and a frame centered on it; a click on the scrim closes */
+.art-scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .45); z-index: 20; }
+.art-frame { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(560px, 94vw); max-height: 90vh; overflow: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--edge); border-radius: 14px; box-shadow: 0 16px 48px rgb(0 0 0 / .4); z-index: 21; outline: none; }
+.art-scrim[hidden], .art-frame[hidden] { display: none; }
+.art-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.art-head h2 { margin: 0; flex: 1; font: 600 14px var(--mono); }
+.art-pic { padding: 18px 28px 6px; text-align: center; color: var(--accent); }
+.art-line { font: 15px/1.2 var(--mono); white-space: pre; }
+.art-hint { margin: 0; padding: 8px 14px 12px; text-align: center; color: var(--mute); font-size: 12px; }
+
+/* the now view (now_view.c1f): the field graph IS the page (the person is its centre), the conversation floats over it, flags hang on the nodes, what the graph cannot place waits in a corner stack */
+
+.fhead button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+/* a write that just happened (field_view.c1f): the written node pulses; a peer's write is an arc from its node. The class flips between a and b so the animation plays again (the two keyframes are the same on purpose). */
+.fpulse { fill: none; stroke: var(--accent); stroke-width: 1.2; opacity: 0; pointer-events: none; }
+.fpulse.a { animation: fpulse-a 1.8s ease-out 1; }
+.fpulse.b { animation: fpulse-b 1.8s ease-out 1; }
+@keyframes fpulse-a { from { r: 3; opacity: 1; } to { r: 24; opacity: 0; } }
+@keyframes fpulse-b { from { r: 3; opacity: 1; } to { r: 24; opacity: 0; } }
+.fsvg .ftc { font: 3px var(--sans); fill: var(--mute); }
+.fsvg line.farc { stroke: var(--accent); stroke-width: 1.4; opacity: 0; stroke-linecap: round; pointer-events: none; }
+.fsvg line.farc.a { animation: farc-a 2.6s ease-out 1; }
+.fsvg line.farc.b { animation: farc-b 2.6s ease-out 1; }
+@keyframes farc-a { from { opacity: .9; } to { opacity: 0; } }
+@keyframes farc-b { from { opacity: .9; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .fpulse.a, .fpulse.b, .fsvg line.farc.a, .fsvg line.farc.b { animation-duration: .01s; } }
+.fflag { stroke-width: .3; }
+.fflag.doing { fill: var(--panel); stroke: var(--edge); }
+.fflag.moving { fill: var(--accent); stroke: none; }
+.fflag.ask { fill: var(--note); stroke: var(--bad); }
+.fflagt { font: 500 3.4px var(--sans); fill: var(--ink); pointer-events: none; }
+.fflagt.moving { fill: var(--accent-ink); }
+.fflagt.ask { fill: var(--note-ink); font-weight: 650; }
+.nv-asks:empty, .nv-exchange:empty { display: none; }
+.nv-me { align-self: flex-end; max-width: 90%; padding: 10px 14px; border-radius: 16px 16px 4px 16px; background: var(--accent); color: var(--accent-ink); font: 15px/1.5 var(--sans); white-space: pre-wrap; word-break: break-word; }
+.nv-seat { align-self: flex-start; max-width: 94%; padding: 10px 14px; border-radius: 16px 16px 16px 4px; background: var(--seat); font: 15px/1.55 var(--sans); white-space: pre-wrap; word-break: break-word; }
+.nv-st { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 999px; background: var(--seat); color: var(--mute); font: 600 11px var(--sans); letter-spacing: .02em; }
+.nv-st::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.nv-st.running { color: var(--accent); }
+.nv-st.running::before { background: var(--accent); animation: nvpulse 1.2s ease-in-out infinite; }
+.nv-st.queued::before { background: var(--edge); }
+.nv-st.error::before { background: var(--bad); }
+@keyframes nvpulse { 50% { opacity: .25; } }
+.nv-h { font-weight: 650; color: var(--bad); text-transform: uppercase; font-size: 11px; letter-spacing: .08em; }
+.nv-card { font: 600 13px/1.4 var(--sans); padding: 10px 14px; border-radius: 12px; background: var(--note); color: var(--note-ink); word-break: break-word; }
+/* the peers as cards around the person (now_view.c1f): a card says what the peer is doing and lists its steps and asks; a card that has a page opens it */
+.tools-run li.d1 { margin-left: 14px; border-left: 1px solid var(--mute); padding-left: 6px; }
+.tools-run li.d2 { margin-left: 28px; border-left: 1px solid var(--mute); padding-left: 6px; }
+.tools-run li.d3 { margin-left: 42px; border-left: 1px solid var(--mute); padding-left: 6px; }
+.tools-run pre.tcode { margin: 2px 0 4px; padding: 4px 6px; white-space: pre-wrap; word-break: break-word; max-height: 14em; overflow: auto; background: rgba(127,127,127,.12); border-radius: 4px; }
+
+/* a running script's state lines: running white (the ink), done gray, error red */
+.tools-run .tline { white-space: pre-wrap; }
+.tools-run .tline.running { color: var(--ink); }
+.tools-run .tline.done { color: var(--mute); }
+.tools-run .tline.error { color: #d94141; }
+
+/* the peers as tiles of the scene round the box (now_view.c1f feeds them, field_view.c1f draws them): the graph's dots are drawn over them, inside the tile of the peer they belong to */
+@media (prefers-reduced-motion: reduce) { .fsvg .ftile.a, .fsvg .ftile.b { animation-duration: .01s; } }
+.fsvg .frd { stroke: var(--accent); stroke-width: .6; stroke-dasharray: 2 1.4; fill: none; pointer-events: none; }   /* a getter reads that entity */
+
+/* ---- THE NOW TAB, THE WORLD (now_view.c1f, scene.js, docs/ui-rebuild-plan.md): one full-page scene; the conversation in the middle of it, a strip on top, TIME in a corner. Dark, calm; red only for a real fault; a status is never colour alone ---- */
+.nowview { --err: #ff7a70; --warn: #f2b45a; --glow: #5eead4; --ink: #e8edf3; --mute: #8a97a8; --line: #232d3a; --line2: #2e3a4a; --panel: rgba(20, 26, 35, .82); --ok: #6ee7a0; --edge: #5b6878;
+  position: fixed; inset: 0; z-index: 30; background: #070a0f; color: var(--ink); font-family: var(--sans); overflow: hidden; }
+.nv-world { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.nv-world:active { cursor: grabbing; }
+.nv-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 14px; padding: 14px 22px; font: 500 12.5px var(--sans); color: var(--mute); pointer-events: none; }
+.nv-bar > * { pointer-events: auto; }
+.nv-bn { font: 700 13px var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--ink); }
+.nv-bt { font: 650 13px var(--sans); color: var(--ink); padding: 5px 12px; border: 1px solid var(--line2); border-radius: 999px; background: var(--panel); backdrop-filter: blur(8px); order: 1; }
+.nv-bar .nv-dot { order: 1; margin-right: -8px; position: relative; z-index: 1; margin-left: 12px; }
+.nv-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 16%, transparent); }
+.nv-bar.busy .nv-dot { background: var(--glow); box-shadow: 0 0 0 4px color-mix(in srgb, var(--glow) 18%, transparent); animation: nv-breathe 2.4s ease-in-out infinite; }
+.nv-bar.wait .nv-dot { background: var(--warn); box-shadow: 0 0 0 4px color-mix(in srgb, var(--warn) 18%, transparent); }
+.nv-bar.bad .nv-dot { background: var(--err); box-shadow: 0 0 0 4px color-mix(in srgb, var(--err) 18%, transparent); }
+.nv-bar.bad .nv-bt { color: var(--err); } .nv-bar.wait .nv-bt { color: var(--warn); }
+.nv-be { order: 2; font: 500 12px var(--mono); } .nv-bw { order: 2; }
+.nv-go { order: 3; margin-left: auto; appearance: none; border: 1px solid var(--line2); background: var(--panel); color: var(--ink); font: 600 12.5px var(--sans); padding: 6px 13px; border-radius: 9px; cursor: pointer; backdrop-filter: blur(8px); }
+.nv-go ~ .nv-go { margin-left: 0; }
+.nv-go:hover, .nv-go:focus-visible { border-color: var(--glow); outline: none; }
+@keyframes nv-breathe { 50% { opacity: .45; } }
+/* the conversation: in the middle of the scene (the scene keeps clear of it); the answer is the thing read most */
+.nv-main { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; width: min(700px, 88vw); height: 68vh; max-height: 68vh; display: flex; flex-direction: column; gap: 12px; padding: 21px 23px;
+  border: 0; background: none; box-shadow: none; overflow: visible; }   /* no frame, no card, no glow: the chat stands on the head (docs/messenger.md); the head may move out of the column (it keeps clear of the newest group) */
+.nv-asks, .nv-exchange { display: flex; flex-direction: column; gap: 10px; padding: 0; border: 0; background: none; box-shadow: none; }
+.nv-asks:empty, .nv-exchange:empty { display: none; }
+.nv-asks { color: var(--warn); }
+/* a long answer scrolls in its own area, with a scrollbar that is always there (the system's overlay bars hide until you scroll) */
+.nv-exchange { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; overscroll-behavior: contain; padding-right: 6px; }
+.nv-exchange::-webkit-scrollbar { width: 8px; } .nv-exchange::-webkit-scrollbar-track { background: transparent; } .nv-exchange::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 8px; }
+.nv-exchange { font-size: 16.5px; line-height: 1.65; min-height: 0; flex: 1 1 auto; overflow-y: auto; }
+/* THE CHAT ON THE NOW PAGE (docs/messenger.md): two slots, one per speaker (`nv-gseat` left, `nv-gme` right), the older above the newer; a bubble per message, transparent so the head shows through; ONE scroll: the list scrolls as a whole, nothing inside it does (column-reverse keeps it at the newest message) */
+.nv-exchange { gap: 14px; overflow-y: auto; padding-right: 0; flex-direction: column-reverse; }
+.nv-g { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
+.nv-g[hidden] { display: none; }
+.nv-gseat { align-items: flex-start; align-self: flex-start; } .nv-gme { align-items: flex-end; align-self: flex-end; }
+.nv-g { width: fit-content; max-width: 86%; }   /* a group is as wide as its widest bubble: the page measures it (the head keeps clear of it) */
+.nv-old { order: 1; } .nv-new { order: 0; }   /* column-reverse: the first in order is the lowest */
+.nv-exchange > .nv-st, .nv-exchange > .nv-sum { order: -1; }
+.nv-who { font: 700 11px var(--sans); letter-spacing: .12em; color: var(--mute); }
+.nv-me, .nv-seat { max-width: 100%; padding: 9px 14px; border-radius: 16px; font: 15px/1.5 var(--sans); white-space: pre-wrap; word-break: break-word; color: var(--ink); text-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
+.nv-seat { align-self: flex-start; background: color-mix(in srgb, var(--glow) 9%, transparent); border: 1px solid color-mix(in srgb, var(--glow) 45%, transparent); border-bottom-left-radius: 4px; }
+.nv-me { align-self: flex-end; background: color-mix(in srgb, var(--ink) 7%, transparent); border: 1px solid color-mix(in srgb, var(--ink) 30%, transparent); border-bottom-right-radius: 4px; }
+.nv-st { background: none; padding: 0; color: var(--mute); }
+.nv-st.running { color: var(--glow); } .nv-st.running::before { background: var(--glow); }
+.nv-composer { display: block; flex: none; padding: 0; border: 0; box-shadow: none; background: none; }
+/* the box: the text, and the two round buttons docked inside it at the bottom right, one row, one size */
+.nv-box { position: relative; }
+.nv-box textarea { display: block; width: 100%; box-sizing: border-box; min-height: 56px; max-height: 160px; resize: none; background: rgba(0, 0, 0, .35); color: var(--ink); border: 1px solid var(--line2); border-radius: 14px; padding: 12px 92px 12px 14px; font: 14px/1.5 var(--sans); }
+.nv-box textarea:focus { outline: none; border-color: var(--glow); }
+.nv-box .nv-send, .nv-box .nv-mic { position: absolute; bottom: 9px; width: 34px; height: 34px; padding: 0; margin: 0; align-self: auto; min-width: 0; border-radius: 50%; display: grid; place-items: center; font-size: 0; cursor: pointer; background-repeat: no-repeat; background-position: center; background-size: 18px; }
+.nv-box .nv-send { right: 9px; border: 0; background-color: var(--glow); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2304201c' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M5 12l7-7 7 7'/%3E%3C/svg%3E"); }
+.nv-box .nv-mic { right: 51px; border: 1px solid var(--line2); background-color: rgba(255, 255, 255, .04); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aab4c0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3'/%3E%3C/svg%3E"); }
+.nv-box .nv-mic[hidden] { display: none; }
+.nv-box .nv-mic:hover { border-color: var(--glow); }
+.nv-box .nv-mic.on { background-color: var(--glow); border-color: var(--glow); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2304201c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='3' width='6' height='11' rx='3'/%3E%3Cpath d='M5 11a7 7 0 0 0 14 0M12 18v3'/%3E%3C/svg%3E"); }
+.nv-box .nv-send:focus-visible, .nv-box .nv-mic:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.nv-box .nv-send:disabled { opacity: .5; cursor: default; }
+/* THE FLAG PANEL: in the place of the chat panel; the peer's words, its buttons, a close */
+.nv-main[hidden], .nv-issue[hidden] { display: none; }
+/* THE HEAD IN VOICE MODE (docs/console-face.md 5g): the conversation is not shown and Memo's head takes its place in the column; the column has the height a full conversation gives it (its max-height) and the text box and Send keep their room, hidden,
+   so the mic stays where it is on the screen. */
+.nv-asks[hidden], .nv-exchange[hidden] { display: none; }
+/* THE HEAD: one, large, dimmed, behind the chat (head_view.c1f); paused it is darker still; in voice mode it is undimmed and takes the column */
+.nv-head { position: absolute; inset: 0; z-index: -1; overflow: hidden; border: 0; background: none; box-shadow: none; opacity: .85; transition: opacity .6s; }
+.nv-head.nv-paused { opacity: .5; }
+.nv-head.nv-voice { position: relative; inset: auto; z-index: auto; flex: 1 1 auto; min-height: 0; opacity: 1; }
+.nv-headline { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--warn); }
+.nv-headline[hidden] { display: none; }
+.nv-headcells { position: absolute; inset: 0; width: 100%; height: 100%; display: block; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; pointer-events: none; }   /* the art cannot be selected, dragged or touched (docs/console-face.md 5g); the caption and the head's own box keep theirs */
+.nv-main.nv-voice { height: 68vh; border-color: transparent; background: none; box-shadow: none; backdrop-filter: none; }
+.nv-composer.nv-voice textarea, .nv-composer.nv-voice .nv-send { visibility: hidden; }
+.nv-issue { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; width: min(620px, 88vw); max-height: 68vh; overflow-y: auto; box-sizing: border-box; padding: 20px 22px 18px; background: rgba(12, 18, 27, .72); backdrop-filter: blur(14px); border: 1px solid color-mix(in srgb, var(--mood, var(--line2)) 38%, var(--line2)); border-radius: 18px; color: var(--ink); box-shadow: 0 0 36px 2px color-mix(in srgb, var(--mood, var(--glow)) 16%, transparent); }
+.nv-ih { margin: 0 34px 12px 0; font: 700 15px/1.3 var(--sans); }
+.nv-issue .nv-x { position: absolute; top: 12px; right: 12px; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid var(--line2); background: rgba(255, 255, 255, .04); color: var(--mute); font: 600 14px var(--sans); cursor: pointer; }
+.nv-issue .nv-x:hover { color: var(--ink); border-color: var(--glow); }
+.nv-ib { display: flex; flex-direction: column; gap: 8px; }
+.nv-is { font: 700 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--mute); margin-top: 6px; }
+.nv-il { font: 500 13.5px/1.45 var(--sans); color: var(--ink); padding-left: 12px; border-left: 2px solid #ff7a70; }
+.nv-it { font: 650 15px/1.4 var(--sans); margin-top: 8px; }
+.nv-ix { font: 14px/1.55 var(--sans); color: var(--mute); }
+.nv-raw { font: 11px/1.4 var(--mono); color: var(--ink); white-space: pre-wrap; word-break: break-word; margin: 2px 0 8px; padding: 6px 8px; background: rgba(127,127,127,.10); border-radius: 6px; }
+.nv-ib .nv-ia { align-self: flex-start; padding: 9px 16px; border-radius: 10px; border: 1px solid var(--glow); background: transparent; color: var(--glow); font: 650 13px var(--sans); cursor: pointer; }
+.nv-ib .nv-ia:hover { background: var(--glow); color: #04201c; }
+.nv-ib .nv-ia:focus-visible, .nv-issue .nv-x:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.nv-in { margin-top: 12px; font: 600 13px/1.4 var(--sans); color: var(--ink); }
+/* TIME: a list in a corner, over the scene */
+.nv-rail { position: absolute; right: 22px; bottom: 20px; width: 300px; text-align: right; max-height: 44vh; z-index: 2; display: flex; flex-direction: column; overflow-y: auto; pointer-events: none; }
+.nv-time { pointer-events: auto; overscroll-behavior: contain; }
+.nv-rh { font: 700 10.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--edge); padding: 6px 10px; align-self: flex-end; background: var(--panel); backdrop-filter: blur(8px); border-radius: 8px; margin-bottom: 6px; }
+.nv-ev { position: relative; padding: 5px 18px 5px 4px; font: 500 12.5px/1.35 var(--sans); color: var(--mute); overflow-wrap: anywhere; border-right: 1px solid var(--line2); margin-right: 6px; }
+.nv-ev::before { content: ""; position: absolute; right: -4px; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: #070a0f; border: 1px solid var(--edge); }
+.nv-ev.done::before { background: var(--ok); border-color: var(--ok); }
+.nv-ev.line { color: var(--glow); font: 700 10.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; border-right-color: var(--glow); }
+.nv-ev.line::before { background: var(--glow); border-color: var(--glow); box-shadow: 0 0 8px var(--glow); }
+.nv-ev.run { color: var(--ink); } .nv-ev.run::before { background: var(--glow); border-color: var(--glow); }
+.nv-ev.ask { color: var(--warn); font-weight: 600; } .nv-ev.ask::before { background: var(--warn); border-color: var(--warn); } .nv-ev.ask::after { content: "  needs you"; font-weight: 500; }
+.nv-ev.next { color: var(--ink); } .nv-ev.next::before { border-style: dashed; }
+.nv-ev.hd { color: var(--mute); font: 700 10.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; border-right-color: transparent; padding-top: 14px; }
+.nv-ev.hd::before { display: none; }
+.nv-ev.feed { color: var(--mute); animation: nv-fresh 1.6s ease-out 1; } .nv-ev.feed::before { width: 5px; height: 5px; right: -3px; top: 12px; background: var(--edge); border: 0; }
+@keyframes nv-fresh { from { color: var(--glow); } }
+@media (prefers-reduced-motion: reduce) { .nv-bar.busy .nv-dot, .nv-ev.feed { animation: none; } }
+@media (max-width: 700px) { .nv-rail { display: none; } .nv-main { width: 94vw; max-height: 60vh; } .nv-main.nv-voice { height: 60vh; } }
+
+/* TEMPORARY (deployed copy only): the composer as it was drawn before the seat restart that brings the boxed one; removed with the restart */
+.nv-composer:has(> textarea) { display: flex; gap: 8px; align-items: flex-end; }
+.nv-composer > textarea { flex: 1; min-height: 56px; max-height: 160px; resize: none; box-sizing: border-box; background: rgba(0, 0, 0, .35); color: var(--ink); border: 1px solid var(--line2); border-radius: 14px; padding: 12px 14px; font: 14px/1.5 var(--sans); }
+.nv-composer > textarea:focus { outline: none; border-color: var(--glow); }
+.nv-composer > button { border: 0; border-radius: 12px; padding: 12px 18px; background: var(--glow); color: #04201c; font: 700 13px var(--sans); cursor: pointer; }
+.nv-composer > button:disabled { opacity: .5; cursor: default; }
+/* END TEMPORARY */
+
+/* the voice bar (voice_view.c1f, ui/voice.js): the browser's one-click microphone and the seat's room lease */
+.voicebar { position: fixed; left: 14px; bottom: 14px; z-index: 15; display: flex; align-items: center; gap: 8px; max-width: min(560px, calc(100vw - 28px)); padding: 6px 10px 6px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); box-shadow: 0 6px 24px rgb(0 0 0 / .18); font: 12px var(--sans); }
+.voicebtn { flex: none; padding: 5px 11px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--accent-ink); font: 600 12px var(--sans); cursor: pointer; }
+.voicebtn:hover { filter: brightness(1.08); }
+.voiceline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voicedevices { display: flex; gap: 6px; color: var(--mute); white-space: nowrap; }
+.voicedevices span + span::before { content: '· '; }
+@media (max-width: 640px) { .voicedevices { display: none; } .voicebar { left: 8px; right: 8px; bottom: 8px; max-width: none; } }
+
+/* the status text is the pause switch: a button that looks like the text, with a visible focus ring; paused is a still grey dot (the words say it too) */
+.nv-sw { background: none; border: 0; padding: 2px 4px; margin: -2px -4px; font: inherit; color: inherit; cursor: pointer; border-radius: 6px; text-decoration: underline dotted; text-underline-offset: 3px; }
+.nv-sw:hover { color: var(--ink); } .nv-sw:focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
+.nv-bar.paused .nv-dot { background: var(--mute); box-shadow: none; animation: none; }
+.nv-bar.paused .nv-bt { color: var(--ink); font-weight: 700; }
+/* the input slot (docs/messenger.md): the form takes the text box's place; the mic and Send stay in the box where they are */
+.nv-fv { display: flex; flex-direction: column; gap: 6px; padding: 10px 100px 10px 10px; min-height: 56px; box-sizing: border-box; background: rgba(0, 0, 0, .35); border: 1px solid var(--line2); border-radius: 12px; }
+.nv-fv .nv-fvt { font-weight: 600; }
+.nv-fv select, .nv-fv input { background: rgba(0, 0, 0, .35); color: var(--ink); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 8px; }
+.nv-fv .nv-fvskip { align-self: flex-start; background: none; border: 0; color: var(--dim, var(--ink)); text-decoration: underline; padding: 0; cursor: pointer; }

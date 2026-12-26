@@ -1,0 +1,164 @@
+PACK head_view 1
+IMPORT dom 1
+IMPORT shell_view 1
+IMPORT now_view 1
+IMPORT face_chars 1
+-- THE HEAD IN VOICE MODE (#1143, operator 2026-12-24; docs/console-face.md 5g): while the browser's voice is on (`VoicePage:main.running`, reported by ui/voice.js), the Now page's conversation goes away and
+-- Memo's head takes its place in the same column, as the console's own ASCII cells (drawn on a canvas by ui/head_canvas.js; the characters are data, face_chars.c1f), with no frame around it (ui/app.css). The mic button is the page's own (`DomNode:now:mic`
+-- in `DomNode:now:box`, now_view.c1f; this pack makes no second control): the text box and Send keep their room and are not shown (CSS `nv-voice`), so the mic stays where it is on the screen.
+--   HeadView:main   {on}: set when the Now page is drawn; its getters are the grid (`H` rows of `W` = 2 `H` cells from the measured `size` of `DomNode:now:head`), the character's constants (`K`), the pose (`P`) and `draw`, the one value the canvas is told
+-- The mood is the nearest word of `Mood:main` as the Now page's state read gives it (`NowView.sv.mood_word`) with the colour of its dials (`mood`); the character is `NowView.sv.character` (`Face:main.character`, Bit when none; the page draws the baby and Bit, any other name draws the baby until its parts are built);
+-- the blink is the shell's clock; the mouth opens while `VoicePage:main.speaking` in a fixed pattern of the clock (a boolean is all the client reports: it is not in step with the audio). Nothing is computed while the Now page is not drawn.
+-- THE BACKDROP (docs/messenger.md, "The chat on the Now page"): the head is drawn all the time the Now page is shown, large and dimmed behind the chat, one head for the whole chat; voice mode only hides the conversation and shows it undimmed.
+-- NOT BUILT (docs/console-face.md 5g): the other characters, aging, easing between poses, gaze following a pointer, irregular blinks, the mouth following a speech level.
+-- CONSTANTS TRIED, NOT DECIDED: 14 px a row and the limits 16 and 80 rows, the pose table copied from the console's POSES, the blink every 10 s for one tick, the four mouth openings.
+
+HeadView.kind getter: 'headview'
+
+-- ---- what the person asked for: voice mode, the mood, the speech ----
+HeadView.voice getter: ${'VoicePage:main'}['running'] == True
+HeadView.speaking getter: ${'VoicePage:main'}['speaking'] == True
+HeadView.sv getter: ${'NowView:main'}['sv']
+HeadView.word getter: str(${this.sv}['mood_word'] or 'neutral')
+-- the head is alive while the Now page is drawn (`on`): its clock, its grid and its turn run; voice mode (`voice`) only changes the layout
+HeadView.live getter: this.on == True
+HeadView.dials getter: ${this.sv}['mood']
+HeadView.ch getter: 'Character:' + str(this.character or 'baby')
+
+-- the pose of a mood word: eyes open 0..1, brow raise -1..1, brow tilt -1 (angry) .. 1 (worried), mouth curve -1 (frown) .. 1 (smile), mouth open 0..1 (the console's POSES, faceparam of the Legion's face)
+HeadView.poses getter: {'neutral': [0.55, 0, 0, 0.1, 0], 'calm': [0.55, 0, 0, 0.25, 0], 'focused': [0.75, -0.3, -0.2, 0, 0], 'stuck': [0.8, -0.1, 0.5, -0.4, 0], 'curious': [1.0, 0.6, 0.2, 0.1, 0.2], 'playful': [0.9, 0.4, -0.1, 0.8, 0.4], 'bored': [0.4, 0, 0, -0.15, 0], 'happy': [0.8, 0.3, 0, 1.0, 0.3], 'excited': [1.0, 0.8, 0, 0.9, 0.7], 'tired': [0.25, -0.2, 0.3, -0.1, 0.1], 'worried': [0.9, 0.3, 0.9, -0.5, 0], 'frustrated': [0.7, -0.5, -0.7, -0.7, 0.1], 'confused': [0.9, 0.3, 0.6, -0.15, 0.1], 'proud': [0.6, 0.2, -0.1, 0.6, 0], 'sad': [0.5, 0, 1.0, -0.8, 0], 'angry': [0.75, -0.7, -1.0, -0.9, 0.15], 'lonely': [0.55, 0.1, 0.6, -0.5, 0], 'grateful': [0.5, 0.3, 0.3, 0.7, 0], 'hopeful': [0.95, 0.5, 0.5, 0.4, 0], 'surprised': [1.0, 1.0, 0, 0, 0.9], 'determined': [0.8, -0.4, -0.5, 0.1, 0], 'relaxed': [0.4, 0, 0, 0.5, 0], 'overwhelmed': [1.0, 0.6, 0.8, -0.3, 0.4], 'embarrassed': [0.6, 0.1, 0.6, 0.3, 0], 'amused': [0.65, 0.3, -0.2, 0.9, 0.35]}
+HeadView.pose getter: this.poses[this.word] or this.poses['neutral']
+
+-- ---- the clock (read only while the head is live and the page is shown (`Conn:page.hidden`): the value stays 0 otherwise, so nothing below it wakes: a hidden tab draws no frame, sweeps and steps no mouth): a tenth of a second is a tick of the page's clock; the blink is one tick in a hundred (every 10 s), the mouth's opening is the last digit of the tenth ----
+HeadView.ten getter: num(before(str(clock * 10), '.')) if (this.live and ${'Conn:page'}['hidden'] != True) else 0
+HeadView.ten_of getter: num(before(str(this.ten / 10), '.'))
+HeadView.hun_of getter: num(before(str(this.ten / 100), '.'))
+HeadView.digit getter: this.ten - 10 * this.ten_of
+HeadView.blink getter: this.ten - 100 * this.hun_of == 0
+HeadView.talk getter:
+  WHEN this.digit in [0, 5]: 0.2
+  ELSE WHEN this.digit in [1, 4, 8]: 0.7
+  ELSE WHEN this.digit in [2, 6]: 0.4
+  ELSE: 0.9
+
+-- ---- the grid: as many cells as the voice column holds (the page measures `DomNode:now:head`: `size` {w, h}); a cell is twice as tall as wide, the box is square, W = 2 H ----
+HeadView.size getter: ${'DomNode:now:head'}['size']
+HeadView.side getter: min(this.size['w'], this.size['h']) if this.size != None else 0
+-- the box's rows `Hb` (about one a 14 px of the shorter side, 16 to 80), the grid's `H` x `W`: the box's, or (a character with a SCALE below 1: Bit) that share of it, at least 4 x 8, centred in the box (`vb`), as the console's scaled.py does
+HeadView.Hb getter: max(16, min(80, num(before(str(this.side / 14), '.')))) if (this.live and this.side > 0) else None
+HeadView.H getter: None if (this.Hb == None or this.K == None) else (this.Hb if this.K['SCALE'] == 1.0 else max(4, num(before(str(this.Hb * this.K['SCALE'] + 0.5), '.'))))
+HeadView.W getter: None if (this.Hb == None or this.K == None) else (2 * this.Hb if this.K['SCALE'] == 1.0 else max(8, num(before(str(2 * this.Hb * this.K['SCALE'] + 0.5), '.'))))
+-- ---- THE HEAD KEEPS CLEAR OF THE NEWEST GROUP (docs/messenger.md, "The head keeps clear of the newest group"): a horizontal anchor, written as the head's `style` (the stylesheet eases it) once per group and once on the way home ----
+-- CONSTANTS, PROPOSALS (not approved): the reach 25% of the screen, the ease-out 1.2 s, the return 3 s, the quiet time 20 s; `roam_pad` is the chat's padding (app.css `.nv-main`, 23 px)
+HeadView.roam_reach getter: 0.25
+HeadView.roam_ease getter: 1.2
+HeadView.roam_home getter: 3
+HeadView.roam_quiet getter: 20
+HeadView.roam_pad getter: 23
+HeadView.gnew getter: ${'NowView:main'}['win_new'] if this.live else None
+HeadView.gkey getter: [len(${'NowView:main'}['groups'] or []), len(${this.gnew}['rows'])] if this.gnew != None else None
+-- a group arrived (or one grew): the time, and the page measures the two slots and the screen (`size`)
+HeadView.gkey on-setter head-arrived:
+  WHEN this.gkey != None:
+    this.arrived = clock
+    ('DomNode:now:g:seat').measure = True
+    ('DomNode:now:g:me').measure = True
+    ('DomNode:now:world').measure = True
+HeadView.away getter: this.live and this.arrived != None and clock - this.arrived < this.roam_quiet
+HeadView.gsize getter: ${'DomNode:now:g:' + str(${this.gnew}['who'])}['size'] if this.gnew != None else None
+HeadView.sw getter: ${'DomNode:now:world'}['size']['w'] if ${'DomNode:now:world'}['size'] != None else None
+-- how far (px) from the centre: the empty side next to the newest group (Memo's is on the left: the head goes right; the person's on the right: left), clear of its widest bubble, at least the reach
+HeadView.dx getter:
+  WHEN not this.away or this.voice or this.gsize == None or this.sw == None or this.size == None:
+    0
+  ELSE:
+    lreq = this.roam_pad + this.gsize['w'] + this.side / 2 - this.size['w'] / 2
+    lmag = max(this.roam_reach * this.sw, lreq)
+    lmag if ${this.gnew}['who'] == 'seat' else 0 - lmag
+HeadView.roam getter: 'transform: translateX(' + str(this.dx) + 'px); transition: transform ' + str(this.roam_ease if this.away else this.roam_home) + 's ease-out' if this.live else None
+HeadView.roam on-setter head-roam:
+  WHEN this.roam != None:
+    ('DomNode:now:head').style = this.roam
+
+HeadView.cname getter: str(${this.sv}['character'] or 'baby') if str(${this.sv}['character'] or 'baby') in ${'FaceData:main'}['chars'] else 'baby'
+-- the constants of the character: its own where it has them, the vulcan's otherwise (`set_character`)
+HeadView.K getter:
+  WHEN this.Hb == None: None
+  ELSE:
+    lo = ${'FaceData:main'}['chars'][this.cname]
+    lb = ${'FaceData:main'}['base']
+    {'HEAD_A': (lo['HEAD_A'] if 'HEAD_A' in lo else lb['HEAD_A']), 'HEAD_B': (lo['HEAD_B'] if 'HEAD_B' in lo else lb['HEAD_B']), 'HEAD_CY': (lo['HEAD_CY'] if 'HEAD_CY' in lo else lb['HEAD_CY']), 'JAW_TAPER': (lo['JAW_TAPER'] if 'JAW_TAPER' in lo else lb['JAW_TAPER']), 'JAW_FROM': (lo['JAW_FROM'] if 'JAW_FROM' in lo else lb['JAW_FROM']), 'JAW_TO': (lo['JAW_TO'] if 'JAW_TO' in lo else lb['JAW_TO']), 'EAR_V0': (lo['EAR_V0'] if 'EAR_V0' in lo else lb['EAR_V0']), 'EAR_V1': (lo['EAR_V1'] if 'EAR_V1' in lo else lb['EAR_V1']), 'EAR_W': (lo['EAR_W'] if 'EAR_W' in lo else lb['EAR_W']), 'EAR_LEAN': (lo['EAR_LEAN'] if 'EAR_LEAN' in lo else lb['EAR_LEAN']), 'EAR_ROUND': (lo['EAR_ROUND'] if 'EAR_ROUND' in lo else lb['EAR_ROUND']), 'BROW_SLANT': (lo['BROW_SLANT'] if 'BROW_SLANT' in lo else lb['BROW_SLANT']), 'BROW_ARCH': (lo['BROW_ARCH'] if 'BROW_ARCH' in lo else lb['BROW_ARCH']), 'BROW_THICK': (lo['BROW_THICK'] if 'BROW_THICK' in lo else lb['BROW_THICK']), 'BROW_REACH': (lo['BROW_REACH'] if 'BROW_REACH' in lo else lb['BROW_REACH']), 'BROW_V': (lo['BROW_V'] if 'BROW_V' in lo else lb['BROW_V']), 'MOUTH_W': (lo['MOUTH_W'] if 'MOUTH_W' in lo else lb['MOUTH_W']), 'LIP0': (lo['LIP0'] if 'LIP0' in lo else lb['LIP0']), 'MOUTH_SMILE': (lo['MOUTH_SMILE'] if 'MOUTH_SMILE' in lo else lb['MOUTH_SMILE']), 'MOUTH_V': (lo['MOUTH_V'] if 'MOUTH_V' in lo else lb['MOUTH_V']), 'MOUTH_AMP': (lo['MOUTH_AMP'] if 'MOUTH_AMP' in lo else lb['MOUTH_AMP']), 'EYE_U': (lo['EYE_U'] if 'EYE_U' in lo else lb['EYE_U']), 'EYE_V': (lo['EYE_V'] if 'EYE_V' in lo else lb['EYE_V']), 'EYE_RX': (lo['EYE_RX'] if 'EYE_RX' in lo else lb['EYE_RX']), 'EYE_RYK': (lo['EYE_RYK'] if 'EYE_RYK' in lo else lb['EYE_RYK']), 'EYE_PRX': (lo['EYE_PRX'] if 'EYE_PRX' in lo else lb['EYE_PRX']), 'EYE_PRY': (lo['EYE_PRY'] if 'EYE_PRY' in lo else lb['EYE_PRY']), 'EYE_WHITE': (lo['EYE_WHITE'] if 'EYE_WHITE' in lo else lb['EYE_WHITE']), 'EYE_SOCK': (lo['EYE_SOCK'] if 'EYE_SOCK' in lo else lb['EYE_SOCK']), 'EYE_RING': (lo['EYE_RING'] if 'EYE_RING' in lo else lb['EYE_RING']), 'GLINT': (lo['GLINT'] if 'GLINT' in lo else lb['GLINT']), 'BODY_B': (lo['BODY_B'] if 'BODY_B' in lo else lb['BODY_B']), 'BODY_SHADE': (lo['BODY_SHADE'] if 'BODY_SHADE' in lo else lb['BODY_SHADE']), 'CHEEKBONE': (lo['CHEEKBONE'] if 'CHEEKBONE' in lo else lb['CHEEKBONE']), 'NOSE_BUMP': (lo['NOSE_BUMP'] if 'NOSE_BUMP' in lo else lb['NOSE_BUMP']), 'NOSTRIL': (lo['NOSTRIL'] if 'NOSTRIL' in lo else lb['NOSTRIL']), 'ACCENT': (lo['ACCENT'] if 'ACCENT' in lo else lb['ACCENT']), 'CURL': (lo['CURL'] if 'CURL' in lo else lb['CURL']), 'UP_BOX': (lo['UP_BOX'] if 'UP_BOX' in lo else lb['UP_BOX']), 'LO_BOX': (lo['LO_BOX'] if 'LO_BOX' in lo else lb['LO_BOX']), 'SLIT_HALF': (lo['SLIT_HALF'] if 'SLIT_HALF' in lo else lb['SLIT_HALF']), 'SQUARENESS': (lo['SQUARENESS'] if 'SQUARENESS' in lo else lb['SQUARENESS']), 'EYE_SHAPE': (lo['EYE_SHAPE'] if 'EYE_SHAPE' in lo else lb['EYE_SHAPE']), 'EYE_LINE': (lo['EYE_LINE'] if 'EYE_LINE' in lo else lb['EYE_LINE']), 'EYE_ARCH': (lo['EYE_ARCH'] if 'EYE_ARCH' in lo else lb['EYE_ARCH']), 'EYE_DROOP': (lo['EYE_DROOP'] if 'EYE_DROOP' in lo else lb['EYE_DROOP']), 'MOUTH_B': (lo['MOUTH_B'] if 'MOUTH_B' in lo else lb['MOUTH_B']), 'SCALE': (lo['SCALE'] if 'SCALE' in lo else lb['SCALE']), 'ARMS': (lo['ARMS'] if 'ARMS' in lo else lb['ARMS']), 'ARM_W': (lo['ARM_W'] if 'ARM_W' in lo else lb['ARM_W']), 'ARM_B': (lo['ARM_B'] if 'ARM_B' in lo else lb['ARM_B']), 'ARM_TIP': (lo['ARM_TIP'] if 'ARM_TIP' in lo else lb['ARM_TIP']), 'ARM_TIP_B': (lo['ARM_TIP_B'] if 'ARM_TIP_B' in lo else lb['ARM_TIP_B']), 'ARM_HANG_Z': (lo['ARM_HANG_Z'] if 'ARM_HANG_Z' in lo else lb['ARM_HANG_Z']), 'ARM_LIFT': (lo['ARM_LIFT'] if 'ARM_LIFT' in lo else lb['ARM_LIFT']), 'HEAD_C': (lo['HEAD_C'] if 'HEAD_C' in lo else lb['HEAD_C'])}
+-- the pose the renderer takes: eyes (shut while blinking), look, look down, brow raise, brow tilt, mouth curve, mouth open (the pose of the mood word; the mouth babbles while speaking)
+HeadView.P getter: [0.0 if this.blink else this.pose[0], 0, 0, this.pose[1], this.pose[2], this.pose[3], this.mouth_open]
+HeadView.mouth_open getter: this.talk if this.speaking else this.pose[4]
+-- the colour of the head: the mood's dials (the console's tint); the accent cells are CSS (`nv-ha`)
+HeadView.fill getter:
+  WHEN this.dials == None: 'rgb(94,234,212)'
+  ELSE: 'rgb(' + str(${this.dials}['r'] * (0.45 + 0.55 * ${this.dials}['bright'])) + ',' + str(${this.dials}['g'] * (0.45 + 0.55 * ${this.dials}['bright'])) + ',' + str(${this.dials}['b'] * (0.45 + 0.55 * ${this.dials}['bright'])) + ')'
+HeadView.vb getter: str(0 - num(before(str((2 * this.Hb - this.W) / 2), '.')) * 6) + ' ' + str(0 - num(before(str((this.Hb - this.H) / 2), '.')) * 12) + ' ' + str(2 * this.Hb * 6) + ' ' + str(this.Hb * 12) if this.W != None else '0 0 12 12'
+
+-- ---- drawn once, when the Now page is drawn (it sets `NowView.on`) ----
+NowView.on on-setter head-draw:
+  WHEN this.on == True and ${'HeadView:main'}['on'] != True:
+    ('FaceData:main').on = True
+    ('DomNode:now:head').parent = 'DomNode:now:main'
+    ('DomNode:now:head').before = 'DomNode:now:ex'
+    ('DomNode:now:head').tag = 'div'
+    ('DomNode:now:head').class = 'nv-head'
+    ('DomNode:now:head').measure = True
+    ('DomNode:now:head').aria-label = 'Memo'
+    ('DomNode:now:head').role = 'img'
+    ('DomNode:now:head:cells').parent = 'DomNode:now:head'
+    ('DomNode:now:head:cells').tag = 'canvas'
+    ('DomNode:now:head:cells').class = 'nv-headcells'
+    ('DomNode:now:head:line').parent = 'DomNode:now:head'
+    ('DomNode:now:head:line').tag = 'div'
+    ('DomNode:now:head:line').class = 'nv-headline'
+    ('DomNode:now:head:line').hidden = True
+    ('HeadView:main').on = True
+
+-- ---- the boop: a click or a touch on the head shows one of the character's pokes (the Legion's `boops`) for three seconds under it, and the count steps to the next ----
+DomNode.clicked on-setter head-boop:
+  WHEN this.eid == 'DomNode:now:head' and this.clicked != None:
+    ('HeadView:main').boops = (${'HeadView:main'}['boops'] or 0) + 1
+    ('HeadView:main').bt = ${'HeadView:main'}['ten']
+HeadView.line getter: ${'FaceData:main'}['chars'][this.cname]['boops']['pokes'][num(before(str(((this.boops or 1) - 1) - 10 * num(before(str(((this.boops or 1) - 1) / 10), '.'))), '.'))]['text'] if (this.boops or 0) > 0 and this.ten - (this.bt or 0) < 30 else ''
+HeadView.line on-setter head-line:
+  WHEN this.live:
+    ('DomNode:now:head:line').text = this.line
+    ('DomNode:now:head:line').hidden = this.line == ''
+
+-- ---- voice mode on and off: what is shown, and the layout classes (CSS `nv-voice`, ui/app.css) ----
+HeadView.layout getter: [this.live, this.voice, ${'NowView:main'}['paused'] == True]
+HeadView.layout on-setter head-layout:
+  WHEN this.layout[0]:
+    ('DomNode:now:head').class = 'nv-head' + (' nv-paused' if this.layout[2] else '') + (' nv-voice' if this.layout[1] else '')
+    ('DomNode:now:ex').hidden = this.layout[1]
+    ('DomNode:now:asks').hidden = this.layout[1]
+    ('DomNode:now:main').class = 'nv-main nv-voice' if this.layout[1] else 'nv-main'
+    ('DomNode:now:form').class = 'composer nv-composer nv-voice' if this.layout[1] else 'composer nv-composer'
+
+-- ---- the head is drawn by the browser (ui/head_canvas.js, docs/console-face.md 5g, "The head on a canvas"): this pack decides what is drawn and writes it as ONE value, the `head` of the canvas, whenever it changes: the character's constants (`K`) and name (`ck`),
+-- the grid (`W` x `H`) and its box (`vb`), the pose (`P`), the turn (whole degrees) and the colour of the mood. The page's engine does no drawing: no rows, no cells, no per-frame entity writes. Nothing is written while the Now page is not drawn.
+HeadView.draw getter: {'K': this.K, 'ck': this.cname, 'W': this.W, 'H': this.H, 'vb': this.vb, 'P': this.P, 'yaw': this.ky, 'pitch': this.kp, 'fill': this.fill} if (this.live and this.W != None and this.K != None) else None
+HeadView.draw on-setter head-canvas:
+  WHEN this.live:
+    ('DomNode:now:head:cells').head = this.draw
+
+
+-- ---- the head's turn: yaw and pitch in whole degrees (written by the motion below); the sine is the Taylor series (13 terms: below the double's last bit for 90 degrees) ----
+-- the idle turn (a slow sweep of the clock in half seconds; yaw and pitch are only written by a test or a later gaze): a sine of the clock, in whole degrees, so a frame is drawn only when a degree changes
+-- CONSTANTS TRIED, NOT DECIDED: 14 degrees of yaw and 6 of pitch, the sweep 0.3 and 0.19 radians a second, a step every half second
+HeadView.hs getter: this.ten - 5 * num(before(str(this.ten / 5), '.'))
+HeadView.tm getter: (this.ten - this.hs) / 10.0
+HeadView.swing getter:
+  la = this.tm * 0.3
+  lc = this.tm * 0.19
+  lw = la - 6.283185307179586 * (((la / 6.283185307179586) + 6755399441055744.0) - 6755399441055744.0)
+  lq = lc - 6.283185307179586 * (((lc / 6.283185307179586) + 6755399441055744.0) - 6755399441055744.0)
+  lsw = fold([lw, lw], [[acc[0] + acc[1] * (0 - lw * lw) / ((2 * n) * (2 * n + 1)), acc[1] * (0 - lw * lw) / ((2 * n) * (2 * n + 1))] for n in this.ns])[0]
+  lsq = fold([lq, lq], [[acc[0] + acc[1] * (0 - lq * lq) / ((2 * n) * (2 * n + 1)), acc[1] * (0 - lq * lq) / ((2 * n) * (2 * n + 1))] for n in this.ns])[0]
+  [num(before(str(14 * lsw + (0.5 if lsw >= 0 else -0.5)), '.')), num(before(str(6 * lsq + (0.5 if lsq >= 0 else -0.5)), '.'))]
+HeadView.ky getter: (this.yaw if this.yaw != None else (this.swing[0] if this.live else 0))
+HeadView.kp getter: (this.pitch if this.pitch != None else (this.swing[1] if this.live else 0))
+HeadView.ns getter: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]

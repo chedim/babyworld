@@ -1,0 +1,21 @@
+PACK fs 1
+-- File/Dir are DERIVED, not stored (no RESIDENT): a File:<name>/Dir:<name> is a COORDINATE whose props are getters over the real filesystem
+-- (`read`/`stat`/`listdir`) -- the graph is a web of values, not a store of rows (`docs/field-as-derivation.md`).
+-- THE fs STDLIB PACK (#1044): files and folders as entities, read by getters. Native, no Python.
+--   File:<path> content (what is in the file), info {exists, kind, size, mtime}
+--   Dir:<path>  entries [{name, kind, size, mtime}], names
+-- The KEY IS THE PATH (`File:~/notes/a.md`, `Dir:/tmp`): a path is absolute, ~, ~/..., or relative to the seat's folder, and `.`, `..` and doubled slashes are folded out of it before it is used (drivers `resolve`); reads need nothing else.
+-- A `path` written on the entity wins over the key (`at` is the one the reads use). Reads are asked like sql(): the field reads None until
+-- the answer lands, and never waits for the disk. They recompute when `path` or `seen` is written (a watcher may write
+-- `seen`).
+-- READ-ONLY: cliffvm has no file effect. A file is WRITTEN through the `graphlink-fs` peer: the entity `fs::File:<path>` (path relative to the peer's root, boot fact `fs_root`); write its `content`, or set the entity to None to delete the file (docs/graph-link.md 18b).
+
+File.at getter: this.path or after(this.eid, 'File:')
+Dir.at getter: this.path or after(this.eid, 'Dir:')
+File.content lazy cached getter: read(this.at) if this.at and (this.seen or True) else None
+File.info getter: stat(this.at) if this.at and (this.seen or True) else None
+-- a folder's entries: name -> the File or Dir of that name (their `info` has kind and size)
+Dir.listed getter: listdir(this.at) if this.at and (this.seen or True) else []
+Dir.base getter: this.at if endswith(this.at, '/') else this.at + '/'
+Dir.entries getter: dict([[${e}['name'], ('Dir:' if ${e}['kind'] == 'dir' else 'File:') + this.base + ${e}['name']] for e in this.listed]) if this.listed != None else this.listed
+Dir.names getter: keys(this.entries) if this.entries != None else this.entries
